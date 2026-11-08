@@ -56,6 +56,140 @@ export function normalizeRateType(val: any): RateType {
   return 'hourly';
 }
 
+export interface ShiftBreakdown {
+  baseEarned: number;
+  personalPercentEarned: number;
+  sharedPercentEarned: number;
+  tips: number;
+  totalEarned: number;
+  formulaText: string;
+  parts: Array<{ label: string; amount: number; detail?: string }>;
+}
+
+/**
+ * Calculates complete breakdown of earnings (Base, Personal %, General %, Tips, and Formula text)
+ */
+export function calculateShiftBreakdown(params: {
+  hoursWorked: number;
+  rateType?: RateType | string;
+  hourlyRate?: number;
+  shiftFlatRate?: number;
+  salesPercent?: number;
+  personalSales?: number;
+  sharedSalesPercent?: number;
+  sharedSales?: number;
+  tips?: number;
+}): ShiftBreakdown {
+  const {
+    hoursWorked = 0,
+    rateType = 'hourly',
+    hourlyRate = 350,
+    shiftFlatRate = 0,
+    salesPercent = 0,
+    personalSales = 0,
+    sharedSalesPercent = 0,
+    sharedSales = 0,
+    tips = 0,
+  } = params;
+
+  const normalized = normalizeRateType(rateType);
+
+  let baseEarned = 0;
+  let personalPercentEarned = 0;
+  let sharedPercentEarned = 0;
+
+  if (normalized === 'hourly') {
+    baseEarned = Math.round(hoursWorked * hourlyRate);
+  } else if (normalized === 'fixed_shift') {
+    baseEarned = Math.round(shiftFlatRate);
+  } else if (normalized === 'percent') {
+    personalPercentEarned = Math.round(((personalSales || 0) * (salesPercent || 0)) / 100);
+    sharedPercentEarned = Math.round(((sharedSales || 0) * (sharedSalesPercent || 0)) / 100);
+  } else if (normalized === 'combined') {
+    const hourlyPart = hoursWorked * (hourlyRate || 0);
+    baseEarned = Math.round(hourlyPart + (shiftFlatRate || 0));
+    personalPercentEarned = Math.round(((personalSales || 0) * (salesPercent || 0)) / 100);
+    sharedPercentEarned = Math.round(((sharedSales || 0) * (sharedSalesPercent || 0)) / 100);
+  }
+
+  // Also support custom entered percentages if employee has them configured
+  if (normalized !== 'percent' && normalized !== 'combined') {
+    if (salesPercent > 0 && personalSales > 0) {
+      personalPercentEarned = Math.round((personalSales * salesPercent) / 100);
+    }
+    if (sharedSalesPercent > 0 && sharedSales > 0) {
+      sharedPercentEarned = Math.round((sharedSales * sharedSalesPercent) / 100);
+    }
+  }
+
+  const safeTips = Math.round(tips || 0);
+  const totalEarned = baseEarned + personalPercentEarned + sharedPercentEarned + safeTips;
+
+  const parts: Array<{ label: string; amount: number; detail?: string }> = [];
+
+  if (baseEarned > 0 || (personalPercentEarned === 0 && sharedPercentEarned === 0)) {
+    let baseDetail = '';
+    if (normalized === 'fixed_shift') {
+      baseDetail = `Оклад ${shiftFlatRate.toLocaleString('ru-RU')} ₽`;
+    } else if (normalized === 'hourly') {
+      baseDetail = `${hoursWorked}ч × ${hourlyRate} ₽/ч`;
+    } else if (normalized === 'combined') {
+      if (hoursWorked > 0 && hourlyRate > 0 && shiftFlatRate > 0) {
+        baseDetail = `${hoursWorked}ч × ${hourlyRate} ₽ + оклад ${shiftFlatRate} ₽`;
+      } else if (shiftFlatRate > 0) {
+        baseDetail = `Оклад ${shiftFlatRate.toLocaleString('ru-RU')} ₽`;
+      } else {
+        baseDetail = `${hoursWorked}ч × ${hourlyRate} ₽/ч`;
+      }
+    }
+    parts.push({
+      label: shiftFlatRate > 0 && (!hourlyRate || hourlyRate === 0) ? 'Оклад за смену' : 'Базовая ставка',
+      amount: baseEarned,
+      detail: baseDetail || `${baseEarned} ₽`,
+    });
+  }
+
+  if (salesPercent > 0 || personalPercentEarned > 0) {
+    parts.push({
+      label: 'Личный процент',
+      amount: personalPercentEarned,
+      detail: `${salesPercent}% от ${personalSales.toLocaleString('ru-RU')} ₽`,
+    });
+  }
+
+  if (sharedSalesPercent > 0 || sharedPercentEarned > 0) {
+    parts.push({
+      label: '% от общей кассы',
+      amount: sharedPercentEarned,
+      detail: `${sharedSalesPercent}% от ${(sharedSales || 0).toLocaleString('ru-RU')} ₽`,
+    });
+  }
+
+  if (safeTips > 0) {
+    parts.push({
+      label: 'Личные чаевые',
+      amount: safeTips,
+      detail: 'В карман',
+    });
+  }
+
+  const formulaSegments = parts.map((p) => {
+    if (p.detail) return `${p.detail} (${p.amount.toLocaleString('ru-RU')} ₽)`;
+    return `${p.label} (${p.amount.toLocaleString('ru-RU')} ₽)`;
+  });
+  const formulaText = formulaSegments.length > 0 ? formulaSegments.join(' + ') : `${totalEarned} ₽`;
+
+  return {
+    baseEarned,
+    personalPercentEarned,
+    sharedPercentEarned,
+    tips: safeTips,
+    totalEarned,
+    formulaText,
+    parts,
+  };
+}
+
 /**
  * Calculates planned earned money based on employee payment_type / rateType
  */
@@ -66,6 +200,8 @@ export function calculatePlannedEarned(params: {
   shiftFlatRate?: number;
   salesPercent?: number;
   plannedSales?: number;
+  sharedSalesPercent?: number;
+  plannedSharedSales?: number;
 }): number {
   const {
     hoursWorked = 0,
@@ -74,25 +210,23 @@ export function calculatePlannedEarned(params: {
     shiftFlatRate = 0,
     salesPercent = 0,
     plannedSales = 0,
+    sharedSalesPercent = 0,
+    plannedSharedSales = 0,
   } = params;
 
-  const normalized = normalizeRateType(rateType);
+  const breakdown = calculateShiftBreakdown({
+    hoursWorked,
+    rateType,
+    hourlyRate,
+    shiftFlatRate,
+    salesPercent,
+    personalSales: plannedSales,
+    sharedSalesPercent,
+    sharedSales: plannedSharedSales,
+    tips: 0,
+  });
 
-  if (normalized === 'hourly') {
-    return Math.round(hoursWorked * hourlyRate);
-  }
-  if (normalized === 'fixed_shift') {
-    return Math.round(shiftFlatRate);
-  }
-  if (normalized === 'combined') {
-    const hourlyPart = hoursWorked * hourlyRate;
-    const percentPart = plannedSales > 0 ? (plannedSales * salesPercent) / 100 : 0;
-    return Math.round(hourlyPart + shiftFlatRate + percentPart);
-  }
-  if (normalized === 'percent') {
-    return plannedSales > 0 ? Math.round((plannedSales * salesPercent) / 100) : 0;
-  }
-  return Math.round(hoursWorked * hourlyRate);
+  return breakdown.totalEarned;
 }
 
 /**
@@ -107,6 +241,7 @@ export function parseUserMetadata(row: any): {
   shift_flat_rate: number;
   fixed_rate: number;
   sales_percent: number;
+  shared_sales_percent: number;
   schedule_mode: ScheduleMode;
   fixed_pattern: FixedPattern;
   tg_id: string;
@@ -117,6 +252,7 @@ export function parseUserMetadata(row: any): {
   let default_rate_type: RateType = 'hourly';
   let shift_flat_rate = 0;
   let sales_percent = 0;
+  let shared_sales_percent = 0;
   let schedule_mode: ScheduleMode = 'weekly';
   let fixed_pattern: FixedPattern = '2/2';
   let tg_id = row.username || row.id;
@@ -126,6 +262,8 @@ export function parseUserMetadata(row: any): {
   if (row.shift_flat_rate !== undefined && row.shift_flat_rate !== null) shift_flat_rate = Number(row.shift_flat_rate);
   if (row.fixed_rate !== undefined && row.fixed_rate !== null) shift_flat_rate = Number(row.fixed_rate);
   if (row.sales_percent !== undefined && row.sales_percent !== null) sales_percent = Number(row.sales_percent);
+  if (row.shared_sales_percent !== undefined && row.shared_sales_percent !== null) shared_sales_percent = Number(row.shared_sales_percent);
+  if (row.common_sales_percent !== undefined && row.common_sales_percent !== null) shared_sales_percent = Number(row.common_sales_percent);
   if (row.default_rate_type) default_rate_type = normalizeRateType(row.default_rate_type);
   if (row.payment_type) default_rate_type = normalizeRateType(row.payment_type);
   if (row.rate_type) default_rate_type = normalizeRateType(row.rate_type);
@@ -143,6 +281,8 @@ export function parseUserMetadata(row: any): {
         if (meta.shift_flat_rate !== undefined && meta.shift_flat_rate !== null) shift_flat_rate = Number(meta.shift_flat_rate);
         if (meta.fixed_rate !== undefined && meta.fixed_rate !== null) shift_flat_rate = Number(meta.fixed_rate);
         if (meta.sales_percent !== undefined && meta.sales_percent !== null) sales_percent = Number(meta.sales_percent);
+        if (meta.shared_sales_percent !== undefined && meta.shared_sales_percent !== null) shared_sales_percent = Number(meta.shared_sales_percent);
+        if (meta.common_sales_percent !== undefined && meta.common_sales_percent !== null) shared_sales_percent = Number(meta.common_sales_percent);
         if (meta.schedule_mode) schedule_mode = meta.schedule_mode;
         if (meta.fixed_pattern) fixed_pattern = meta.fixed_pattern;
         if (meta.tg_id) tg_id = meta.tg_id;
@@ -157,6 +297,8 @@ export function parseUserMetadata(row: any): {
         if (meta.shift_flat_rate !== undefined && meta.shift_flat_rate !== null) shift_flat_rate = Number(meta.shift_flat_rate);
         if (meta.fixed_rate !== undefined && meta.fixed_rate !== null) shift_flat_rate = Number(meta.fixed_rate);
         if (meta.sales_percent !== undefined && meta.sales_percent !== null) sales_percent = Number(meta.sales_percent);
+        if (meta.shared_sales_percent !== undefined && meta.shared_sales_percent !== null) shared_sales_percent = Number(meta.shared_sales_percent);
+        if (meta.common_sales_percent !== undefined && meta.common_sales_percent !== null) shared_sales_percent = Number(meta.common_sales_percent);
         if (meta.schedule_mode) schedule_mode = meta.schedule_mode;
         if (meta.fixed_pattern) fixed_pattern = meta.fixed_pattern;
         if (meta.tg_id) tg_id = meta.tg_id;
@@ -177,6 +319,7 @@ export function parseUserMetadata(row: any): {
     shift_flat_rate,
     fixed_rate: shift_flat_rate,
     sales_percent,
+    shared_sales_percent,
     schedule_mode,
     fixed_pattern,
     tg_id,
@@ -213,6 +356,7 @@ export function mapSupabaseUser(userRow: any, pointRow?: any): User {
     shift_flat_rate: meta.shift_flat_rate,
     fixed_rate: meta.shift_flat_rate,
     sales_percent: meta.sales_percent,
+    shared_sales_percent: meta.shared_sales_percent || 0,
     workplace_name: pointRow?.name || userRow.point_code || 'Точка',
     workplace_code: userRow.point_code || pointRow?.code || '',
     schedule_mode: meta.schedule_mode,
@@ -784,6 +928,7 @@ export async function updateRateSettingsInSupabase(
     hourly_rate?: number;
     shift_flat_rate?: number;
     sales_percent?: number;
+    shared_sales_percent?: number;
     default_rate_type?: 'hourly' | 'fixed_shift' | 'percent' | 'combined';
     role_title?: string;
     username?: string;
@@ -806,6 +951,7 @@ export async function updateRateSettingsInSupabase(
       hourly_rate: settings.hourly_rate !== undefined ? Number(settings.hourly_rate) : (existingMeta.hourly_rate || 0),
       shift_flat_rate: settings.shift_flat_rate !== undefined ? Number(settings.shift_flat_rate) : (existingMeta.shift_flat_rate || 0),
       sales_percent: settings.sales_percent !== undefined ? Number(settings.sales_percent) : (existingMeta.sales_percent || 0),
+      shared_sales_percent: settings.shared_sales_percent !== undefined ? Number(settings.shared_sales_percent) : (existingMeta.shared_sales_percent || 0),
       default_rate_type: settings.default_rate_type || existingMeta.default_rate_type || 'hourly',
       schedule_mode: settings.schedule_mode || existingMeta.schedule_mode || 'weekly',
       fixed_pattern: settings.fixed_pattern || existingMeta.fixed_pattern || '2/2',
@@ -843,6 +989,7 @@ export async function updateRateSettingsInSupabase(
       hourly_rate: updatedMeta.hourly_rate,
       shift_flat_rate: updatedMeta.shift_flat_rate,
       sales_percent: updatedMeta.sales_percent,
+      shared_sales_percent: updatedMeta.shared_sales_percent,
       schedule_mode: updatedMeta.schedule_mode,
       fixed_pattern: updatedMeta.fixed_pattern,
       workplace_id: workplaceId,
@@ -901,6 +1048,7 @@ export async function updateRateSettingsInSupabase(
           hourly_rate: settings.hourly_rate ?? localUser.hourly_rate ?? 350,
           shift_flat_rate: settings.shift_flat_rate ?? localUser.shift_flat_rate ?? 0,
           sales_percent: settings.sales_percent ?? localUser.sales_percent ?? 0,
+          shared_sales_percent: settings.shared_sales_percent ?? localUser.shared_sales_percent ?? 0,
           default_rate_type: settings.default_rate_type || localUser.default_rate_type || 'hourly',
           schedule_mode: settings.schedule_mode || localUser.schedule_mode || 'weekly',
           fixed_pattern: settings.fixed_pattern || localUser.fixed_pattern || '2/2',
@@ -923,6 +1071,7 @@ export async function updateRateSettingsInSupabase(
     shift_flat_rate: updatedFlatRate,
     fixed_rate: updatedFlatRate,
     sales_percent: settings.sales_percent !== undefined ? Number(settings.sales_percent) : existingMeta.sales_percent,
+    shared_sales_percent: settings.shared_sales_percent !== undefined ? Number(settings.shared_sales_percent) : (existingMeta.shared_sales_percent || 0),
     default_rate_type: updatedRateType,
     payment_type: updatedRateType,
     schedule_mode: settings.schedule_mode || existingMeta.schedule_mode,
@@ -1144,22 +1293,60 @@ export async function fetchShiftsFromSupabase(params: {
   let factTotalEarned = 0;
   let factTotalHours = 0;
   let factShiftsCount = 0;
+  let factTotalBase = 0;
+  let factTotalPersonalPercent = 0;
+  let factTotalSharedPercent = 0;
+  let factTotalTips = 0;
 
   const myShifts: Shift[] = myActualRows.map((row) => {
     const hours = Number(row.hours || 0);
     const hourlyRate = Number(row.hourly_rate || 350);
     const tips = Number(row.tips || 0);
-    const totalEarned = Math.round(hours * hourlyRate + tips);
+
+    const userMeta = userFullMap.get(row.user_id) || userFullMap.get(row.username);
+    const displayName = userMeta?.name || row.username;
+
+    let savedShiftMeta: any = null;
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const cached = localStorage.getItem(`chaspik_shift_meta_${row.id}`) ||
+                       localStorage.getItem(`chaspik_shift_meta_${row.shift_date}_${row.user_id}`) ||
+                       localStorage.getItem(`chaspik_shift_meta_${row.shift_date}_${row.username}`);
+        if (cached) savedShiftMeta = JSON.parse(cached);
+      }
+    } catch (e) {}
+
+    const rateType = savedShiftMeta?.rate_type || userMeta?.default_rate_type || 'hourly';
+    const shiftFlatRate = savedShiftMeta?.shift_flat_rate ?? userMeta?.shift_flat_rate ?? 0;
+    const salesPercent = savedShiftMeta?.sales_percent ?? userMeta?.sales_percent ?? 0;
+    const sharedSalesPercent = savedShiftMeta?.shared_sales_percent ?? userMeta?.shared_sales_percent ?? 0;
+    const personalSales = savedShiftMeta?.personal_sales ?? 0;
+    const sharedSales = savedShiftMeta?.shared_sales ?? 0;
+
+    const breakdown = calculateShiftBreakdown({
+      hoursWorked: hours,
+      rateType,
+      hourlyRate,
+      shiftFlatRate,
+      salesPercent,
+      personalSales,
+      sharedSalesPercent,
+      sharedSales,
+      tips,
+    });
+
+    const totalEarned = breakdown.totalEarned;
 
     const matchesMonth = month ? row.shift_date.startsWith(month) : true;
     if (matchesMonth) {
       factTotalEarned += totalEarned;
       factTotalHours += hours;
       factShiftsCount += 1;
+      factTotalBase += breakdown.baseEarned;
+      factTotalPersonalPercent += breakdown.personalPercentEarned;
+      factTotalSharedPercent += breakdown.sharedPercentEarned;
+      factTotalTips += breakdown.tips;
     }
-
-    const userMeta = userFullMap.get(row.user_id) || userFullMap.get(row.username);
-    const displayName = userMeta?.name || row.username;
 
     return {
       id: row.id,
@@ -1170,13 +1357,19 @@ export async function fetchShiftsFromSupabase(params: {
       start_time: formatTimeHHMM(row.start_time),
       end_time: formatTimeHHMM(row.end_time),
       hours_worked: hours,
-      rate_type: 'hourly',
+      rate_type: normalizeRateType(rateType),
       hourly_rate: hourlyRate,
-      shift_flat_rate: 0,
-      sales_percent: 0,
-      personal_sales: 0,
+      shift_flat_rate: shiftFlatRate,
+      sales_percent: salesPercent,
+      personal_sales: personalSales,
+      shared_sales_percent: sharedSalesPercent,
+      shared_sales: sharedSales,
+      base_earned: breakdown.baseEarned,
+      personal_sales_earned: breakdown.personalPercentEarned,
+      shared_sales_earned: breakdown.sharedPercentEarned,
       tips,
       total_earned: totalEarned,
+      comment: savedShiftMeta?.comment || '',
       user_name: displayName,
       created_at: row.created_at,
       updated_at: row.created_at,
@@ -1195,6 +1388,10 @@ export async function fetchShiftsFromSupabase(params: {
       totalEarned: factTotalEarned,
       totalHours: Math.round(factTotalHours * 10) / 10,
       shiftsCount: factShiftsCount,
+      baseEarned: factTotalBase,
+      personalPercentEarned: factTotalPersonalPercent,
+      sharedPercentEarned: factTotalSharedPercent,
+      tipsTotal: factTotalTips,
     },
   };
 }
@@ -1212,6 +1409,9 @@ export async function savePlannedShiftToSupabase(params: {
   hourly_rate?: number;
   shift_flat_rate?: number;
   sales_percent?: number;
+  shared_sales_percent?: number;
+  planned_personal_sales?: number;
+  planned_shared_sales?: number;
   rate_type?: RateType;
   planned_earned?: number;
   schedule_type?: ScheduleMode;
@@ -1228,6 +1428,9 @@ export async function savePlannedShiftToSupabase(params: {
     hourly_rate = 350,
     shift_flat_rate = 0,
     sales_percent = 0,
+    shared_sales_percent = 0,
+    planned_personal_sales = 0,
+    planned_shared_sales = 0,
     rate_type = 'hourly',
     planned_earned,
     schedule_type = 'weekly',
@@ -1262,6 +1465,9 @@ export async function savePlannedShiftToSupabase(params: {
       hourly_rate: Number(hourly_rate),
       shift_flat_rate: Number(shift_flat_rate),
       sales_percent: Number(sales_percent),
+      shared_sales_percent: Number(shared_sales_percent),
+      planned_personal_sales: Number(planned_personal_sales),
+      planned_shared_sales: Number(planned_shared_sales),
       schedule_type,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -1280,6 +1486,9 @@ export async function savePlannedShiftToSupabase(params: {
         hourlyRate: Number(hourly_rate),
         shiftFlatRate: Number(shift_flat_rate),
         salesPercent: Number(sales_percent),
+        plannedSales: Number(planned_personal_sales),
+        sharedSalesPercent: Number(shared_sales_percent),
+        plannedSharedSales: Number(planned_shared_sales),
       });
 
   // Check if planned shift already exists for this date and user
@@ -1366,6 +1575,9 @@ export async function savePlannedShiftToSupabase(params: {
     hourly_rate: Number(hourly_rate),
     shift_flat_rate: Number(shift_flat_rate),
     sales_percent: Number(sales_percent),
+    shared_sales_percent: Number(shared_sales_percent),
+    planned_personal_sales: Number(planned_personal_sales),
+    planned_shared_sales: Number(planned_shared_sales),
     schedule_type,
     created_at: resultRow.created_at,
     updated_at: resultRow.created_at,
@@ -1383,10 +1595,34 @@ export async function saveActualShiftToSupabase(params: {
   start_time: string;
   end_time: string;
   hourly_rate?: number;
+  rate_type?: RateType;
+  shift_flat_rate?: number;
+  sales_percent?: number;
+  personal_sales?: number;
+  shared_sales_percent?: number;
+  shared_sales?: number;
   tips?: number;
+  comment?: string;
   is_day_off?: boolean | number;
 }): Promise<Shift> {
-  const { point_code, user_id, username, date, start_time, end_time, hourly_rate = 350, tips = 0, is_day_off = 0 } = params;
+  const {
+    point_code,
+    user_id,
+    username,
+    date,
+    start_time,
+    end_time,
+    hourly_rate = 350,
+    rate_type = 'hourly',
+    shift_flat_rate = 0,
+    sales_percent = 0,
+    personal_sales = 0,
+    shared_sales_percent = 0,
+    shared_sales = 0,
+    tips = 0,
+    comment = '',
+    is_day_off = 0,
+  } = params;
 
   if (is_day_off) {
     // Delete factual shift
@@ -1412,8 +1648,11 @@ export async function saveActualShiftToSupabase(params: {
       shift_flat_rate: 0,
       sales_percent: 0,
       personal_sales: 0,
+      shared_sales_percent: 0,
+      shared_sales: 0,
       tips: 0,
       total_earned: 0,
+      comment: '',
       user_name: username,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -1491,7 +1730,41 @@ export async function saveActualShiftToSupabase(params: {
     resultRow = inserted;
   }
 
-  const totalEarned = Math.round(Number(resultRow.hours) * Number(resultRow.hourly_rate || 350) + Number(resultRow.tips || 0));
+  const breakdown = calculateShiftBreakdown({
+    hoursWorked: hours,
+    rateType: rate_type,
+    hourlyRate: Number(hourly_rate),
+    shiftFlatRate: Number(shift_flat_rate),
+    salesPercent: Number(sales_percent),
+    personalSales: Number(personal_sales),
+    sharedSalesPercent: Number(shared_sales_percent),
+    sharedSales: Number(shared_sales),
+    tips: Number(tips),
+  });
+
+  const customMeta = {
+    rate_type,
+    hourly_rate: Number(hourly_rate),
+    shift_flat_rate: Number(shift_flat_rate),
+    sales_percent: Number(sales_percent),
+    personal_sales: Number(personal_sales),
+    shared_sales_percent: Number(shared_sales_percent),
+    shared_sales: Number(shared_sales),
+    base_earned: breakdown.baseEarned,
+    personal_sales_earned: breakdown.personalPercentEarned,
+    shared_sales_earned: breakdown.sharedPercentEarned,
+    tips: breakdown.tips,
+    total_earned: breakdown.totalEarned,
+    comment,
+  };
+
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      localStorage.setItem(`chaspik_shift_meta_${resultRow.id}`, JSON.stringify(customMeta));
+      localStorage.setItem(`chaspik_shift_meta_${date}_${user_id}`, JSON.stringify(customMeta));
+      localStorage.setItem(`chaspik_shift_meta_${date}_${username}`, JSON.stringify(customMeta));
+    }
+  } catch (e) {}
 
   return {
     id: resultRow.id,
@@ -1502,13 +1775,19 @@ export async function saveActualShiftToSupabase(params: {
     start_time: formatTimeHHMM(resultRow.start_time),
     end_time: formatTimeHHMM(resultRow.end_time),
     hours_worked: Number(resultRow.hours),
-    rate_type: 'hourly',
-    hourly_rate: Number(resultRow.hourly_rate || 350),
-    shift_flat_rate: 0,
-    sales_percent: 0,
-    personal_sales: 0,
-    tips: Number(resultRow.tips || 0),
-    total_earned: totalEarned,
+    rate_type: normalizeRateType(rate_type),
+    hourly_rate: Number(hourly_rate),
+    shift_flat_rate: Number(shift_flat_rate),
+    sales_percent: Number(sales_percent),
+    personal_sales: Number(personal_sales),
+    shared_sales_percent: Number(shared_sales_percent),
+    shared_sales: Number(shared_sales),
+    base_earned: breakdown.baseEarned,
+    personal_sales_earned: breakdown.personalPercentEarned,
+    shared_sales_earned: breakdown.sharedPercentEarned,
+    tips: breakdown.tips,
+    total_earned: breakdown.totalEarned,
+    comment,
     user_name: resultRow.username,
     created_at: resultRow.created_at,
     updated_at: resultRow.created_at,

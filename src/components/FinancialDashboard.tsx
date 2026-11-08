@@ -96,6 +96,41 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
               </span>
             </div>
           )}
+
+          {/* Detailed Salary Breakdown if complex percentage or tips are present */}
+          {stats.shiftsCount > 0 && ((stats.personalPercentEarned ?? 0) > 0 || (stats.sharedPercentEarned ?? 0) > 0 || (stats.tipsTotal ?? 0) > 0) && (
+            <div className="mt-3 pt-2.5 border-t border-white/20 text-[11px] space-y-1">
+              <div className="text-[10px] uppercase font-bold text-blue-200 tracking-wider">
+                Структура начислений:
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
+                {(stats.baseEarned ?? 0) > 0 && (
+                  <div className="bg-black/15 px-2 py-1 rounded flex justify-between">
+                    <span className="text-blue-100 font-sans">Оклад/часы:</span>
+                    <span className="font-bold">{(stats.baseEarned ?? 0).toLocaleString('ru-RU')} ₽</span>
+                  </div>
+                )}
+                {(stats.personalPercentEarned ?? 0) > 0 && (
+                  <div className="bg-black/15 px-2 py-1 rounded flex justify-between text-emerald-200">
+                    <span className="font-sans">Личный %:</span>
+                    <span className="font-bold">+{(stats.personalPercentEarned ?? 0).toLocaleString('ru-RU')} ₽</span>
+                  </div>
+                )}
+                {(stats.sharedPercentEarned ?? 0) > 0 && (
+                  <div className="bg-black/15 px-2 py-1 rounded flex justify-between text-cyan-200">
+                    <span className="font-sans">% от точки:</span>
+                    <span className="font-bold">+{(stats.sharedPercentEarned ?? 0).toLocaleString('ru-RU')} ₽</span>
+                  </div>
+                )}
+                {(stats.tipsTotal ?? 0) > 0 && (
+                  <div className="bg-black/15 px-2 py-1 rounded flex justify-between text-amber-200">
+                    <span className="font-sans">Чаевые:</span>
+                    <span className="font-bold">+{(stats.tipsTotal ?? 0).toLocaleString('ru-RU')} ₽</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

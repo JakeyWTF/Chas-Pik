@@ -23,6 +23,7 @@ interface PlannedShiftModalProps {
     hourly_rate?: number;
     shift_flat_rate?: number;
     sales_percent?: number;
+    shared_sales_percent?: number;
     rate_type?: RateType;
     planned_earned?: number;
   }) => Promise<void>;
@@ -68,6 +69,8 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
   const [shiftFlatRate, setShiftFlatRate] = useState<number>(1700);
   const [salesPercent, setSalesPercent] = useState<number>(3);
   const [plannedSales, setPlannedSales] = useState<number>(0);
+  const [sharedSalesPercent, setSharedSalesPercent] = useState<number>(0);
+  const [plannedSharedSales, setPlannedSharedSales] = useState<number>(0);
   const [isRateOverridden, setIsRateOverridden] = useState<boolean>(false);
 
   // Helper to find employee object across teamMembers and currentUser
@@ -98,11 +101,16 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
         ? Number(shift.sales_percent)
         : Number(user?.sales_percent ?? 3);
 
+      const resolvedSharedPercent = shift.shared_sales_percent !== undefined && shift.shared_sales_percent !== null
+        ? Number(shift.shared_sales_percent)
+        : Number(user?.shared_sales_percent ?? 0);
+
       return {
         resolvedType,
         resolvedHourly: Math.max(0, resolvedHourly),
         resolvedFlat: Math.max(0, resolvedFlat),
         resolvedPercent: Math.max(0, resolvedPercent),
+        resolvedSharedPercent: Math.max(0, resolvedSharedPercent),
       };
     }
 
@@ -123,11 +131,16 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
       ? Number(user.sales_percent)
       : 3;
 
+    const resolvedSharedPercent = user?.shared_sales_percent !== undefined && user?.shared_sales_percent !== null
+      ? Number(user.shared_sales_percent)
+      : 0;
+
     return {
       resolvedType,
       resolvedHourly: Math.max(0, resolvedHourly),
       resolvedFlat: Math.max(0, candidateFlat),
       resolvedPercent: Math.max(0, resolvedPercent),
+      resolvedSharedPercent: Math.max(0, resolvedSharedPercent),
     };
   };
 
@@ -148,6 +161,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
       setHourlyRate(rates.resolvedHourly);
       setShiftFlatRate(rates.resolvedFlat);
       setSalesPercent(rates.resolvedPercent);
+      setSharedSalesPercent(rates.resolvedSharedPercent);
       setIsRateOverridden(false);
     } else {
       const targetId = initialUserId || currentUser?.id || (teamMembers[0]?.id ?? '');
@@ -163,7 +177,9 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
       setHourlyRate(rates.resolvedHourly);
       setShiftFlatRate(rates.resolvedFlat);
       setSalesPercent(rates.resolvedPercent);
+      setSharedSalesPercent(rates.resolvedSharedPercent);
       setPlannedSales(0);
+      setPlannedSharedSales(0);
       setIsRateOverridden(false);
     }
   }, [isOpen, existingPlannedShift, dateStr, initialUserId, currentUser?.id, teamMembers]);
@@ -177,6 +193,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
     setHourlyRate(rates.resolvedHourly);
     setShiftFlatRate(rates.resolvedFlat);
     setSalesPercent(rates.resolvedPercent);
+    setSharedSalesPercent(rates.resolvedSharedPercent);
     setIsRateOverridden(false);
   };
 
@@ -189,6 +206,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
     setHourlyRate(rates.resolvedHourly);
     setShiftFlatRate(rates.resolvedFlat);
     setSalesPercent(rates.resolvedPercent);
+    setSharedSalesPercent(rates.resolvedSharedPercent);
     setIsRateOverridden(false);
   };
 
@@ -213,7 +231,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
 
   const hoursWorked = isDayOff ? 0 : calculateDuration(startTime, endTime);
 
-  // Calculate estimated planned earnings based on employee payment_type / rateType
+  // Calculate estimated planned earnings based on employee payment_type / rateType + complex percentage scheme
   let estimatedEarned = 0;
   if (!isDayOff) {
     if (rateType === 'hourly') {
@@ -222,13 +240,16 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
       // Оклад за выход: фиксированная сумма оклада за смену независимо от отработанных часов
       estimatedEarned = Math.round(shiftFlatRate);
     } else if (rateType === 'combined') {
-      // Комбинированная: часы * ставка + оклад за смену (+ процент от продаж при наличии)
+      // Комбинированная: часы * ставка + оклад за смену + личный % + % от общей кассы точки
       const hourlyPart = hoursWorked * hourlyRate;
-      const percentPart = plannedSales > 0 ? (plannedSales * salesPercent) / 100 : 0;
-      estimatedEarned = Math.round(hourlyPart + shiftFlatRate + percentPart);
+      const personalPart = plannedSales > 0 ? (plannedSales * salesPercent) / 100 : 0;
+      const sharedPart = plannedSharedSales > 0 ? (plannedSharedSales * sharedSalesPercent) / 100 : 0;
+      estimatedEarned = Math.round(hourlyPart + shiftFlatRate + personalPart + sharedPart);
     } else if (rateType === 'percent') {
-      // % от продаж
-      estimatedEarned = plannedSales > 0 ? Math.round((plannedSales * salesPercent) / 100) : 0;
+      // % от продаж (личный + общий от точки)
+      const personalPart = plannedSales > 0 ? (plannedSales * salesPercent) / 100 : 0;
+      const sharedPart = plannedSharedSales > 0 ? (plannedSharedSales * sharedSalesPercent) / 100 : 0;
+      estimatedEarned = Math.round(personalPart + sharedPart);
     }
   }
 
@@ -261,6 +282,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
               shift_flat_rate: shiftFlatRate,
               default_rate_type: rateType,
               sales_percent: salesPercent,
+              shared_sales_percent: sharedSalesPercent,
             }),
           });
         } catch (e) {
@@ -278,6 +300,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
         hourly_rate: hourlyRate,
         shift_flat_rate: shiftFlatRate,
         sales_percent: salesPercent,
+        shared_sales_percent: sharedSalesPercent,
         rate_type: rateType,
         planned_earned: estimatedEarned,
       });
@@ -566,8 +589,14 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
                   <span className="font-bold text-white font-mono">
                     {rateType === 'hourly' && `${hoursWorked}ч × ${hourlyRate} ₽/ч`}
                     {rateType === 'fixed_shift' && `Фиксированный оклад за смену: ${shiftFlatRate.toLocaleString('ru-RU')} ₽`}
-                    {rateType === 'combined' && `${hoursWorked}ч × ${hourlyRate} ₽/ч + оклад ${shiftFlatRate.toLocaleString('ru-RU')} ₽`}
-                    {rateType === 'percent' && `${salesPercent}% от продаж`}
+                    {rateType === 'combined' && (
+                      <span>
+                        {hoursWorked}ч × {hourlyRate} ₽/ч + оклад {shiftFlatRate.toLocaleString('ru-RU')} ₽
+                        {salesPercent > 0 ? ` + личный ${salesPercent}%` : ''}
+                        {sharedSalesPercent > 0 ? ` + от точки ${sharedSalesPercent}%` : ''}
+                      </span>
+                    )}
+                    {rateType === 'percent' && `Личный ${salesPercent}% + От точки ${sharedSalesPercent}%`}
                   </span>
                   {!isRateOverridden && (
                     <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-semibold">
@@ -584,12 +613,13 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
                 )}
                 {rateType === 'combined' && (
                   <div className="text-[11px] text-neutral-400 mt-1">
-                    Суммируется оплата за {hoursWorked} ч ({hoursWorked * hourlyRate} ₽) и фиксированный выход ({shiftFlatRate} ₽).
+                    Суммируется оплата за {hoursWorked} ч ({hoursWorked * hourlyRate} ₽), оклад ({shiftFlatRate} ₽)
+                    {salesPercent > 0 || sharedSalesPercent > 0 ? ' и проценты от кассы.' : '.'}
                   </div>
                 )}
                 {rateType === 'percent' && (
                   <div className="text-[11px] text-neutral-400 mt-1">
-                    Доход рассчитывается как {salesPercent}% от суммы продаж за смену.
+                    Доход рассчитывается из личного процента ({salesPercent}%) и процента от общей кассы точки ({sharedSalesPercent}%).
                   </div>
                 )}
               </div>
@@ -635,26 +665,45 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
                     </div>
                   )}
 
-                  {/* Percent Input (for percent and combined) */}
+                  {/* Personal Percent Input (for percent and combined) */}
                   {(rateType === 'percent' || rateType === 'combined') && (
-                    <div className="flex items-center gap-1">
-                      <span className="text-neutral-400 text-[10px]">% от кассы:</span>
-                      <input
-                        type="number"
-                        value={salesPercent}
-                        onChange={(e) => {
-                          setSalesPercent(Math.max(0, Number(e.target.value)));
-                          setIsRateOverridden(true);
-                        }}
-                        className="w-12 bg-neutral-900 border border-blue-500/40 text-blue-300 font-mono text-center rounded-lg px-1 py-0.5 text-xs font-bold focus:outline-none focus:border-blue-400"
-                        title="Процент от продаж"
-                      />
-                      <span className="text-[10px] text-neutral-400">%</span>
-                    </div>
+                    <>
+                      <div className="flex items-center gap-1">
+                        <span className="text-neutral-400 text-[10px]">Личный %:</span>
+                        <input
+                          type="number"
+                          step="0.5"
+                          value={salesPercent}
+                          onChange={(e) => {
+                            setSalesPercent(Math.max(0, Number(e.target.value)));
+                            setIsRateOverridden(true);
+                          }}
+                          className="w-12 bg-neutral-900 border border-blue-500/40 text-blue-300 font-mono text-center rounded-lg px-1 py-0.5 text-xs font-bold focus:outline-none focus:border-blue-400"
+                          title="Личный процент от продаж"
+                        />
+                        <span className="text-[10px] text-neutral-400">%</span>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <span className="text-neutral-400 text-[10px]">% точки:</span>
+                        <input
+                          type="number"
+                          step="0.5"
+                          value={sharedSalesPercent}
+                          onChange={(e) => {
+                            setSharedSalesPercent(Math.max(0, Number(e.target.value)));
+                            setIsRateOverridden(true);
+                          }}
+                          className="w-12 bg-neutral-900 border border-blue-500/40 text-blue-300 font-mono text-center rounded-lg px-1 py-0.5 text-xs font-bold focus:outline-none focus:border-blue-400"
+                          title="Процент от общих показателей / кассы точки"
+                        />
+                        <span className="text-[10px] text-neutral-400">%</span>
+                      </div>
+                    </>
                   )}
 
                   {/* Optional planned sales input for percent-based calculation */}
-                  {rateType === 'percent' && (
+                  {(rateType === 'percent' || rateType === 'combined') && (
                     <div className="flex items-center gap-1">
                       <span className="text-neutral-400 text-[10px]">План кассы:</span>
                       <input
@@ -662,8 +711,8 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
                         placeholder="0"
                         value={plannedSales || ''}
                         onChange={(e) => setPlannedSales(Math.max(0, Number(e.target.value)))}
-                        className="w-20 bg-neutral-900 border border-blue-500/40 text-blue-300 font-mono text-center rounded-lg px-1 py-0.5 text-xs font-bold focus:outline-none focus:border-blue-400"
-                        title="Ориентировочная касса смены для расчета"
+                        className="w-18 bg-neutral-900 border border-blue-500/40 text-blue-300 font-mono text-center rounded-lg px-1 py-0.5 text-xs font-bold focus:outline-none focus:border-blue-400"
+                        title="Ориентировочная личная касса смены для расчета"
                       />
                       <span className="text-[10px] text-neutral-400">₽</span>
                     </div>

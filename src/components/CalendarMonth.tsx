@@ -311,9 +311,15 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
                   </div>
                   <div className="text-[11px] text-emerald-700 dark:text-emerald-300 mt-0.5">
                     {currentActualShift.rate_type === 'hourly' && `Почасовая (${currentActualShift.hourly_rate} ₽/ч)`}
-                    {currentActualShift.rate_type === 'percent' && `% от продаж (${currentActualShift.sales_percent}%)`}
+                    {currentActualShift.rate_type === 'percent' && `Личный ${currentActualShift.sales_percent}%${(currentActualShift.shared_sales_percent ?? 0) > 0 ? ` + от точки ${currentActualShift.shared_sales_percent}%` : ''}`}
                     {currentActualShift.rate_type === 'fixed_shift' && `Оклад за выход (${currentActualShift.shift_flat_rate} ₽)`}
-                    {currentActualShift.rate_type === 'combined' && `Комбинированная`}
+                    {currentActualShift.rate_type === 'combined' && (
+                      <span>
+                        Комбинированная
+                        {(currentActualShift.personal_sales_earned ?? 0) > 0 ? ` (+${(currentActualShift.personal_sales_earned ?? 0).toLocaleString('ru-RU')}₽ личн.%)` : ''}
+                        {(currentActualShift.shared_sales_earned ?? 0) > 0 ? ` (+${(currentActualShift.shared_sales_earned ?? 0).toLocaleString('ru-RU')}₽ касса)` : ''}
+                      </span>
+                    )}
                     {currentActualShift.tips > 0 && ` + чай ${currentActualShift.tips} ₽`}
                   </div>
                 </div>

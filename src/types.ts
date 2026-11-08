@@ -18,6 +18,7 @@ export interface User {
   shift_flat_rate: number;
   fixed_rate?: number;
   sales_percent: number;
+  shared_sales_percent?: number; // % от общих показателей точки/заведения
   workplace_name?: string;
   workplace_code?: string;
   schedule_mode?: ScheduleMode;
@@ -52,8 +53,13 @@ export interface Shift {
   rate_type: RateType;
   hourly_rate: number;
   shift_flat_rate: number;
-  sales_percent: number;
-  personal_sales: number;
+  sales_percent: number; // Личный %
+  personal_sales: number; // Личная выручка
+  shared_sales_percent?: number; // % от общей кассы заведения
+  shared_sales?: number; // Общая выручка точки/заведения за смену
+  base_earned?: number; // Часы или оклад
+  personal_sales_earned?: number; // Личный процент в деньгах
+  shared_sales_earned?: number; // Процент от общей кассы в деньгах
   tips: number;
   total_earned: number;
   comment?: string;
@@ -87,6 +93,9 @@ export interface PlannedShift {
   hourly_rate?: number;
   shift_flat_rate?: number;
   sales_percent?: number;
+  shared_sales_percent?: number;
+  planned_personal_sales?: number;
+  planned_shared_sales?: number;
   schedule_type?: ScheduleMode;
   created_at: string;
   updated_at: string;
@@ -96,6 +105,10 @@ export interface MonthStats {
   totalEarned: number;
   totalHours: number;
   shiftsCount: number;
+  baseEarned?: number;
+  personalPercentEarned?: number;
+  sharedPercentEarned?: number;
+  tipsTotal?: number;
 }
 
 export interface PlanStats {

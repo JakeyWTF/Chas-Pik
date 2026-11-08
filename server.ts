@@ -454,6 +454,8 @@ app.get('/api/report/summary', async (req, res) => {
 
     let totalHours = 0;
     let totalBaseEarned = 0;
+    let totalPersonalSalesEarned = 0;
+    let totalSharedSalesEarned = 0;
     let totalTips = 0;
 
     const [year, m] = month.split('-');
@@ -471,22 +473,39 @@ app.get('/api/report/summary', async (req, res) => {
     myShifts.forEach((s) => {
       const d = s.date.split('-')[2];
       totalHours += s.hours_worked;
-      const baseEarned = (s.total_earned || 0) - (s.tips || 0);
+      const baseEarned = (s.base_earned !== undefined) ? s.base_earned : ((s.total_earned || 0) - (s.tips || 0));
+      const personalEarned = s.personal_sales_earned || 0;
+      const sharedEarned = s.shared_sales_earned || 0;
+
       totalBaseEarned += baseEarned;
+      totalPersonalSalesEarned += personalEarned;
+      totalSharedSalesEarned += sharedEarned;
       totalTips += s.tips || 0;
 
       text += `📅 ${d}.${m} | ${s.start_time} - ${s.end_time} (${s.hours_worked}ч) → ${baseEarned.toLocaleString('ru-RU')} ₽`;
+      if (personalEarned > 0) {
+        text += ` + личн. %: ${personalEarned.toLocaleString('ru-RU')} ₽`;
+      }
+      if (sharedEarned > 0) {
+        text += ` + % точки: ${sharedEarned.toLocaleString('ru-RU')} ₽`;
+      }
       if (s.tips > 0) {
         text += ` + чай: ${s.tips.toLocaleString('ru-RU')} ₽`;
       }
       text += `\n`;
     });
 
-    const grandTotal = totalBaseEarned + totalTips;
+    const grandTotal = totalBaseEarned + totalPersonalSalesEarned + totalSharedSalesEarned + totalTips;
     text += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
     text += `⚡ Всего смен: ${myShifts.length}\n`;
     text += `⏱ Отработано часов: ${totalHours.toFixed(1)} ч\n`;
-    text += `💵 Зарплатная часть: ${totalBaseEarned.toLocaleString('ru-RU')} ₽\n`;
+    text += `💵 Базовая часть (оклад/часы): ${totalBaseEarned.toLocaleString('ru-RU')} ₽\n`;
+    if (totalPersonalSalesEarned > 0) {
+      text += `📈 Личный % от продаж: ${totalPersonalSalesEarned.toLocaleString('ru-RU')} ₽\n`;
+    }
+    if (totalSharedSalesEarned > 0) {
+      text += `🏢 % от общей кассы заведения: ${totalSharedSalesEarned.toLocaleString('ru-RU')} ₽\n`;
+    }
     if (totalTips > 0) {
       text += `💰 Личные чаевые: ${totalTips.toLocaleString('ru-RU')} ₽\n`;
     }
@@ -499,6 +518,8 @@ app.get('/api/report/summary', async (req, res) => {
         shiftsCount: myShifts.length,
         totalHours: Math.round(totalHours * 10) / 10,
         totalBaseEarned,
+        totalPersonalSalesEarned,
+        totalSharedSalesEarned,
         totalTips,
         grandTotal,
       },

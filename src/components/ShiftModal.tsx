@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { X, ChevronDown, ChevronUp, Plus, Minus, DollarSign, Repeat, Trash2, CheckCircle2 } from 'lucide-react';
+import { X, ChevronDown, ChevronUp, Plus, Minus, DollarSign, Repeat, Trash2, CheckCircle2, Percent, Sparkles, Building2 } from 'lucide-react';
 import { Shift, RateType, User } from '../types';
 import { triggerHaptic } from '../lib/telegram';
 import confetti from 'canvas-confetti';
+import { calculateShiftBreakdown } from '../services/supabaseService';
 
 interface ShiftModalProps {
   isOpen: boolean;
@@ -46,6 +47,10 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
     existingShift?.sales_percent ?? currentUser?.sales_percent ?? 3
   );
   const [personalSales, setPersonalSales] = useState<number>(existingShift?.personal_sales || 0);
+  const [sharedSalesPercent, setSharedSalesPercent] = useState<number>(
+    existingShift?.shared_sales_percent ?? currentUser?.shared_sales_percent ?? 0
+  );
+  const [sharedSales, setSharedSales] = useState<number>(existingShift?.shared_sales || 0);
   const [tips, setTips] = useState<number>(existingShift?.tips || 0);
   const [comment, setComment] = useState<string>(existingShift?.comment || '');
 
@@ -66,6 +71,8 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
       setShiftFlatRate(existingShift.shift_flat_rate ?? 3000);
       setSalesPercent(existingShift.sales_percent ?? 3);
       setPersonalSales(existingShift.personal_sales ?? 0);
+      setSharedSalesPercent(existingShift.shared_sales_percent ?? currentUser?.shared_sales_percent ?? 0);
+      setSharedSales(existingShift.shared_sales ?? 0);
       setTips(existingShift.tips ?? 0);
       setComment(existingShift.comment ?? '');
       setSwapNote('');
@@ -78,6 +85,8 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
       setShiftFlatRate(currentUser?.shift_flat_rate ?? 3000);
       setSalesPercent(currentUser?.sales_percent ?? 3);
       setPersonalSales(0);
+      setSharedSalesPercent(currentUser?.shared_sales_percent ?? 0);
+      setSharedSales(0);
       setTips(0);
       setComment('');
       setSwapNote('');
@@ -103,20 +112,18 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
 
   const hoursWorked = isDayOff ? 0 : calculateDuration(startTime, endTime);
 
-  // Calculate live earnings preview
-  let calculatedEarned = 0;
-  if (!isDayOff) {
-    if (rateType === 'hourly') {
-      calculatedEarned = hoursWorked * hourlyRate;
-    } else if (rateType === 'fixed_shift') {
-      calculatedEarned = shiftFlatRate;
-    } else if (rateType === 'percent') {
-      calculatedEarned = (personalSales * salesPercent) / 100;
-    } else if (rateType === 'combined') {
-      calculatedEarned = hoursWorked * hourlyRate + (personalSales * salesPercent) / 100 + shiftFlatRate;
-    }
-    calculatedEarned = Math.round(calculatedEarned + tips);
-  }
+  // Authoritative live salary breakdown using complex scheme
+  const breakdown = calculateShiftBreakdown({
+    hoursWorked: isDayOff ? 0 : hoursWorked,
+    rateType,
+    hourlyRate,
+    shiftFlatRate: isDayOff ? 0 : shiftFlatRate,
+    salesPercent,
+    personalSales: isDayOff ? 0 : personalSales,
+    sharedSalesPercent,
+    sharedSales: isDayOff ? 0 : sharedSales,
+    tips: isDayOff ? 0 : tips,
+  });
 
   // Adjust time by 30 mins step
   const adjustTime = (current: string, deltaMinutes: number): string => {
@@ -144,6 +151,8 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
         shift_flat_rate: shiftFlatRate,
         sales_percent: salesPercent,
         personal_sales: personalSales,
+        shared_sales_percent: sharedSalesPercent,
+        shared_sales: sharedSales,
         tips: tips,
         comment: comment,
       });
@@ -410,8 +419,13 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
 
                     {(rateType === 'percent' || rateType === 'combined') && (
                       <>
+                        <div className="pt-1 pb-0.5 border-t border-neutral-700/30">
+                          <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block">
+                            Личный процент от продаж:
+                          </span>
+                        </div>
                         <div className="flex items-center justify-between text-xs">
-                          <span className="text-neutral-400">Процент от продаж (%):</span>
+                          <span className="text-neutral-400">Личный процент (%):</span>
                           <input
                             type="number"
                             step="0.5"
@@ -427,6 +441,32 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                             placeholder="0"
                             value={personalSales || ''}
                             onChange={(e) => setPersonalSales(Number(e.target.value))}
+                            className="w-32 bg-neutral-900 text-white px-2.5 py-1 rounded-lg border border-neutral-700 text-right font-mono"
+                          />
+                        </div>
+
+                        <div className="pt-2 pb-0.5 border-t border-neutral-700/30">
+                          <span className="text-[10px] font-bold text-blue-400 uppercase tracking-wider block">
+                            Бонус от общей кассы заведения:
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-neutral-400">% от общей кассы:</span>
+                          <input
+                            type="number"
+                            step="0.5"
+                            value={sharedSalesPercent}
+                            onChange={(e) => setSharedSalesPercent(Number(e.target.value))}
+                            className="w-24 bg-neutral-900 text-white px-2.5 py-1 rounded-lg border border-neutral-700 text-right font-mono"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-neutral-400">Общая касса точки (₽):</span>
+                          <input
+                            type="number"
+                            placeholder="0"
+                            value={sharedSales || ''}
+                            onChange={(e) => setSharedSales(Number(e.target.value))}
                             className="w-32 bg-neutral-900 text-white px-2.5 py-1 rounded-lg border border-neutral-700 text-right font-mono"
                           />
                         </div>
@@ -519,15 +559,57 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
               )}
             </div>
 
-            {/* Calculated earnings preview */}
-            <div className="p-3 bg-emerald-950/40 rounded-xl border border-emerald-800/40 flex items-center justify-between text-xs">
-              <div className="flex items-center gap-1.5 text-emerald-300 font-semibold">
-                <DollarSign className="w-4 h-4" />
-                <span>Расчет за эту смену:</span>
+            {/* Calculated earnings preview with detailed breakdown */}
+            <div className="p-3.5 bg-emerald-950/40 rounded-2xl border border-emerald-800/40 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <div className="flex items-center gap-1.5 text-emerald-300 font-semibold">
+                  <DollarSign className="w-4 h-4" />
+                  <span>Расчет за эту смену:</span>
+                </div>
+                <span className="text-lg font-extrabold text-emerald-400 font-mono">
+                  {breakdown.totalEarned.toLocaleString('ru-RU')} ₽
+                </span>
               </div>
-              <span className="text-base font-extrabold text-emerald-400 font-mono">
-                {calculatedEarned.toLocaleString('ru-RU')} ₽
-              </span>
+
+              {/* Component breakdown list */}
+              <div className="bg-neutral-900/60 p-2.5 rounded-xl border border-emerald-900/40 space-y-1 text-[11px] font-mono">
+                {breakdown.baseEarned > 0 && (
+                  <div className="flex items-center justify-between text-neutral-300">
+                    <span>
+                      {rateType === 'hourly' && `База (${hoursWorked}ч × ${hourlyRate}₽):`}
+                      {rateType === 'fixed_shift' && `Оклад за выход:`}
+                      {rateType === 'combined' && `Оклад + часы:`}
+                    </span>
+                    <span className="text-white font-semibold">{breakdown.baseEarned.toLocaleString('ru-RU')} ₽</span>
+                  </div>
+                )}
+
+                {breakdown.personalPercentEarned > 0 && (
+                  <div className="flex items-center justify-between text-emerald-300">
+                    <span>Личный % ({salesPercent}% от {personalSales.toLocaleString('ru-RU')}₽):</span>
+                    <span className="font-semibold">+{breakdown.personalPercentEarned.toLocaleString('ru-RU')} ₽</span>
+                  </div>
+                )}
+
+                {breakdown.sharedPercentEarned > 0 && (
+                  <div className="flex items-center justify-between text-blue-300">
+                    <span>% от кассы точки ({sharedSalesPercent}% от {sharedSales.toLocaleString('ru-RU')}₽):</span>
+                    <span className="font-semibold">+{breakdown.sharedPercentEarned.toLocaleString('ru-RU')} ₽</span>
+                  </div>
+                )}
+
+                {tips > 0 && (
+                  <div className="flex items-center justify-between text-amber-300">
+                    <span>Личные чаевые:</span>
+                    <span className="font-semibold">+{tips.toLocaleString('ru-RU')} ₽</span>
+                  </div>
+                )}
+
+                <div className="pt-1 mt-1 border-t border-neutral-700/50 text-[10px] text-neutral-400 font-sans">
+                  <span className="font-semibold text-neutral-300">Формула: </span>
+                  {breakdown.formulaText}
+                </div>
+              </div>
             </div>
           </div>
         ) : (

@@ -15,6 +15,7 @@ interface RateSettingsModalProps {
     hourly_rate: number;
     shift_flat_rate: number;
     sales_percent: number;
+    shared_sales_percent?: number;
     role_title?: string;
     username?: string;
     password?: string;
@@ -37,6 +38,7 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
   const [hourlyRate, setHourlyRate] = useState<number>(user?.hourly_rate ?? 350);
   const [shiftFlatRate, setShiftFlatRate] = useState<number>(user?.shift_flat_rate ?? 3000);
   const [salesPercent, setSalesPercent] = useState<number>(user?.sales_percent ?? 3);
+  const [sharedSalesPercent, setSharedSalesPercent] = useState<number>(user?.shared_sales_percent ?? 0);
   const [password, setPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -50,6 +52,7 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
       setHourlyRate(user.hourly_rate ?? 350);
       setShiftFlatRate(user.shift_flat_rate ?? 3000);
       setSalesPercent(user.sales_percent ?? 3);
+      setSharedSalesPercent(user.shared_sales_percent ?? 0);
       setPassword('');
       setShowPassword(false);
       setError('');
@@ -78,6 +81,7 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
         hourly_rate: hourlyRate,
         shift_flat_rate: shiftFlatRate,
         sales_percent: salesPercent,
+        shared_sales_percent: sharedSalesPercent,
         ...(password.trim() ? { password: password.trim() } : {}),
       });
       triggerHaptic('success');
@@ -325,7 +329,7 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Value Inputs */}
+          {/* Value Inputs for Rates & Complex Percentage */}
           <div className="space-y-3 pt-2 border-t border-gray-100 dark:border-neutral-800">
             {(rateType === 'hourly' || rateType === 'combined') && (
               <div>
@@ -344,28 +348,10 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
               </div>
             )}
 
-            {(rateType === 'percent' || rateType === 'combined') && (
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Процент от личной выручки (%):
-                </label>
-                <div className="relative">
-                  <input
-                    type="number"
-                    step="0.5"
-                    value={salesPercent}
-                    onChange={(e) => setSalesPercent(Number(e.target.value))}
-                    className="w-full px-3.5 py-2 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm font-mono focus:ring-2 focus:ring-blue-500 outline-none text-gray-900 dark:text-white"
-                  />
-                  <span className="absolute right-3 top-2.5 text-xs text-gray-400">%</span>
-                </div>
-              </div>
-            )}
-
             {(rateType === 'fixed_shift' || rateType === 'combined') && (
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Фиксированный оклад за смену (₽):
+                  Фиксированный оклад за смену / выход (₽):
                 </label>
                 <div className="relative">
                   <input
@@ -378,6 +364,72 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
                 </div>
               </div>
             )}
+
+            {(rateType === 'percent' || rateType === 'combined') && (
+              <>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center justify-between">
+                    <span>Личный % от личной выручки / продаж (%):</span>
+                    <span className="text-[10px] text-blue-500 font-semibold">Личные продажи</span>
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={salesPercent}
+                      onChange={(e) => setSalesPercent(Number(e.target.value))}
+                      className="w-full px-3.5 py-2 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm font-mono focus:ring-2 focus:ring-blue-500 outline-none text-gray-900 dark:text-white"
+                    />
+                    <span className="absolute right-3 top-2.5 text-xs text-gray-400">%</span>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center justify-between">
+                    <span>% от общих показателей точки / общей кассы (%):</span>
+                    <span className="text-[10px] text-emerald-500 font-semibold">Касса заведения / бара</span>
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      step="0.5"
+                      placeholder="0"
+                      value={sharedSalesPercent}
+                      onChange={(e) => setSharedSalesPercent(Number(e.target.value))}
+                      className="w-full px-3.5 py-2 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm font-mono focus:ring-2 focus:ring-blue-500 outline-none text-gray-900 dark:text-white"
+                    />
+                    <span className="absolute right-3 top-2.5 text-xs text-gray-400">%</span>
+                  </div>
+                  <span className="text-[10px] text-gray-400 mt-0.5 block">
+                    Дополнительный бонус с общего оборота точки или других отделов за смену
+                  </span>
+                </div>
+              </>
+            )}
+
+            {/* Interactive Complex Percentage Live Preview Box */}
+            <div className="p-3 rounded-2xl bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 text-xs space-y-1.5">
+              <div className="font-extrabold text-blue-900 dark:text-blue-200 flex items-center justify-between">
+                <span>💡 Формула расчета смены:</span>
+                <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold">
+                  {rateType === 'hourly' && `${hourlyRate * 12} ₽ (за 12ч)`}
+                  {rateType === 'fixed_shift' && `${shiftFlatRate} ₽`}
+                  {rateType === 'percent' && `Личный ${salesPercent}% + Общий ${sharedSalesPercent}%`}
+                  {rateType === 'combined' && `Оклад + Личный % + Общий %`}
+                </span>
+              </div>
+              <div className="text-[11px] text-blue-700 dark:text-blue-300 leading-relaxed font-mono">
+                {rateType === 'hourly' && `12ч × ${hourlyRate} ₽/ч = ${(hourlyRate * 12).toLocaleString('ru-RU')} ₽`}
+                {rateType === 'fixed_shift' && `Фиксированный оклад = ${shiftFlatRate.toLocaleString('ru-RU')} ₽ за смену`}
+                {rateType === 'percent' && `Личные продажи × ${salesPercent}% + Общая касса точки × ${sharedSalesPercent}%`}
+                {rateType === 'combined' && (
+                  <span>
+                    Оклад {shiftFlatRate.toLocaleString('ru-RU')} ₽ + Личные {salesPercent}% + Касса точки {sharedSalesPercent}%
+                    {hourlyRate > 0 ? ` + (${hourlyRate} ₽/ч)` : ''}
+                  </span>
+                )}
+              </div>
+            </div>
           </div>
 
           <div className="pt-2">
