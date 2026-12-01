@@ -12,11 +12,13 @@ import { TeamScheduleTab } from './components/TeamScheduleTab';
 import { RateSettingsModal } from './components/RateSettingsModal';
 import { ExportSummaryModal } from './components/ExportSummaryModal';
 import { SuperadminPanel } from './components/SuperadminPanel';
+import { AddPointModal } from './components/AddPointModal';
 import {
   fetchUserFromSupabase,
   fetchLinkedAccountsForUser,
   fetchTeamMembersFromSupabase,
   fetchShiftsFromSupabase,
+  fetchMultiPointCalendarShiftsFromSupabase,
   saveActualShiftToSupabase,
   savePlannedShiftToSupabase,
   deleteShiftInSupabase,
@@ -60,10 +62,17 @@ export default function App() {
   const [selectedDate, setSelectedDate] = useState<string>(defaultDateStr);
 
   // Shifts state (FACT vs PLAN)
-  const [myShifts, setMyShifts] = useState<Shift[]>([]); // Actual worked shifts
-  const [stats, setStats] = useState<MonthStats>({ totalEarned: 0, totalHours: 0, shiftsCount: 0 }); // Actual salary stats
+  const [myShifts, setMyShifts] = useState<Shift[]>([]); // Active point actual worked shifts
+  const [stats, setStats] = useState<MonthStats>({ totalEarned: 0, totalHours: 0, shiftsCount: 0 }); // Active point stats
 
-  const [plannedShifts, setPlannedShifts] = useState<PlannedShift[]>([]); // Planned team schedule
+  // Multi-point Calendar state (ALL linked points combined)
+  const [allMyShifts, setAllMyShifts] = useState<Shift[]>([]);
+  const [allMyPlannedShifts, setAllMyPlannedShifts] = useState<PlannedShift[]>([]);
+  const [multiPointStats, setMultiPointStats] = useState<MonthStats>({ totalEarned: 0, totalHours: 0, shiftsCount: 0 });
+  const [statsByPoint, setStatsByPoint] = useState<Record<string, MonthStats>>({});
+  const [calendarPointFilter, setCalendarPointFilter] = useState<string>('ALL');
+
+  const [plannedShifts, setPlannedShifts] = useState<PlannedShift[]>([]); // Active point team schedule
   const [planStats, setPlanStats] = useState<PlanStats>({ plannedTotalEarned: 0, plannedTotalHours: 0, plannedShiftsCount: 0 });
   const [teamMembers, setTeamMembers] = useState<User[]>([]);
 
@@ -74,6 +83,7 @@ export default function App() {
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
   const [editingDate, setEditingDate] = useState<string>(defaultDateStr);
   const [editingPrefillPlanned, setEditingPrefillPlanned] = useState<PlannedShift | undefined>(undefined);
+  const [editingShiftItem, setEditingShiftItem] = useState<Shift | undefined>(undefined);
   const [rateSettingsOpen, setRateSettingsOpen] = useState(false);
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [isAddPointModalOpen, setIsAddPointModalOpen] = useState(false);
@@ -269,7 +279,7 @@ export default function App() {
     }
   }, []);
 
-  // Fetch shifts data directly from Supabase (both Actual FACT shifts and Planned PLAN shifts)
+  // Fetch shifts data for active Team point
   const fetchShiftsData = useCallback(async (month: string, user: User | null) => {
     if (!user?.workplace_code) return;
     try {
@@ -288,18 +298,69 @@ export default function App() {
     }
   }, []);
 
+  // Fetch aggregated factual shifts & own planned shifts across ALL linked points
+  const fetchCalendarShiftsData = useCallback(
+    async (month: string, accounts: LinkedPointAccount[], fallbackUser: User | null) => {
+      if (isSuperadmin) return;
+      const targetAccounts =
+        accounts.length > 0
+          ? accounts
+          : fallbackUser?.workplace_code
+          ? [
+              {
+                user: fallbackUser,
+                workplace: {
+                  id: fallbackUser.workplace_id || fallbackUser.workplace_code,
+                  code: fallbackUser.workplace_code,
+                  name: fallbackUser.workplace_name || fallbackUser.workplace_code,
+                },
+              },
+            ]
+          : [];
+
+      if (targetAccounts.length === 0) {
+        setAllMyShifts([]);
+        setAllMyPlannedShifts([]);
+        setMultiPointStats({ totalEarned: 0, totalHours: 0, shiftsCount: 0 });
+        setStatsByPoint({});
+        return;
+      }
+
+      try {
+        const res = await fetchMultiPointCalendarShiftsFromSupabase({
+          accounts: targetAccounts,
+          month,
+        });
+        setAllMyShifts(res.allMyShifts || []);
+        setAllMyPlannedShifts(res.allMyPlannedShifts || []);
+        setMultiPointStats(res.totalStats || { totalEarned: 0, totalHours: 0, shiftsCount: 0 });
+        setStatsByPoint(res.statsByPoint || {});
+      } catch (err) {
+        console.warn('Supabase error fetching multi-point calendar shifts:', err);
+      }
+    },
+    [isSuperadmin]
+  );
+
   // Load user profile when activeTgId changes
   useEffect(() => {
     fetchUserProfile(activeTgId);
   }, [activeTgId, fetchUserProfile]);
 
-  // Load shifts & team when user profile is ready
+  // Load active point shifts & team when user profile changes
   useEffect(() => {
     if (currentUser?.workplace_code) {
       fetchShiftsData(currentMonthStr, currentUser);
       fetchTeamMembers(currentUser.workplace_code);
     }
   }, [currentMonthStr, currentUser, fetchShiftsData, fetchTeamMembers]);
+
+  // Load multi-point Calendar shifts across ALL linked points
+  useEffect(() => {
+    if (!isSuperadmin && currentUser) {
+      fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser);
+    }
+  }, [currentMonthStr, linkedAccounts, currentUser, isSuperadmin, fetchCalendarShiftsData]);
 
   // Month navigation
   const handleChangeMonth = (delta: number) => {
@@ -309,37 +370,53 @@ export default function App() {
   };
 
   // Open shift editor (FACT)
-  const handleOpenShiftModal = (dateStr: string, prefillFromPlan?: PlannedShift) => {
+  const handleOpenShiftModal = (
+    dateStr: string,
+    prefillFromPlan?: PlannedShift,
+    existingShift?: Shift
+  ) => {
     setEditingDate(dateStr);
     setEditingPrefillPlanned(prefillFromPlan);
+    setEditingShiftItem(existingShift);
     setShiftModalOpen(true);
   };
 
   // Confirm planned shift into actual shift (ФАКТ) directly in Supabase
-  const handleConfirmPlan = async (dateStr: string) => {
+  const handleConfirmPlan = async (dateStr: string, plannedShiftArg?: PlannedShift) => {
     if (!currentUser?.workplace_code) return;
     try {
-      const planned = plannedShifts.find(
-        (ps) => ps.date === dateStr && (ps.user_id === currentUser.id || ps.user_name === currentUser.username)
-      );
+      const planned =
+        plannedShiftArg ||
+        allMyPlannedShifts.find((ps) => ps.date === dateStr) ||
+        plannedShifts.find(
+          (ps) => ps.date === dateStr && (ps.user_id === currentUser.id || ps.user_name === currentUser.username)
+        );
+      const targetPointCode =
+        planned?.workplace_code || planned?.workplace_id || currentUser.workplace_code;
+      const targetAcc = linkedAccounts.find((a) => a.workplace.code === targetPointCode);
+      const targetUser = targetAcc?.user || currentUser;
+
       await saveActualShiftToSupabase({
-        point_code: currentUser.workplace_code,
-        user_id: currentUser.id,
-        username: currentUser.username || currentUser.name,
+        point_code: targetPointCode,
+        user_id: targetUser.id,
+        username: targetUser.username || targetUser.name,
         date: dateStr,
         start_time: planned?.start_time || '12:00',
         end_time: planned?.end_time || '00:00',
-        rate_type: planned?.rate_type || planned?.default_rate_type || currentUser.default_rate_type || 'hourly',
-        hourly_rate: planned?.hourly_rate ?? currentUser.hourly_rate ?? 350,
-        shift_flat_rate: planned?.shift_flat_rate ?? currentUser.shift_flat_rate ?? 0,
-        sales_percent: planned?.sales_percent ?? currentUser.sales_percent ?? 0,
-        shared_sales_percent: planned?.shared_sales_percent ?? currentUser.shared_sales_percent ?? 0,
+        rate_type: planned?.rate_type || planned?.default_rate_type || targetUser.default_rate_type || 'hourly',
+        hourly_rate: planned?.hourly_rate ?? targetUser.hourly_rate ?? 350,
+        shift_flat_rate: planned?.shift_flat_rate ?? targetUser.shift_flat_rate ?? 0,
+        sales_percent: planned?.sales_percent ?? targetUser.sales_percent ?? 0,
+        shared_sales_percent: planned?.shared_sales_percent ?? targetUser.shared_sales_percent ?? 0,
         personal_sales: planned?.planned_personal_sales || 0,
         shared_sales: planned?.planned_shared_sales || 0,
         tips: 0,
         is_day_off: 0,
       });
-      await fetchShiftsData(currentMonthStr, currentUser);
+      await Promise.all([
+        fetchShiftsData(currentMonthStr, currentUser),
+        fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser),
+      ]);
     } catch (err) {
       console.error('Confirm plan error:', err);
     }
@@ -348,32 +425,42 @@ export default function App() {
   // Save actual shift handler (ФАКТ) directly in Supabase
   const handleSaveShift = async (shiftData: any) => {
     if (!currentUser?.workplace_code) return;
+    const targetPointCode = shiftData.point_code || currentUser.workplace_code;
+    const targetAcc = linkedAccounts.find((a) => a.workplace.code === targetPointCode);
+    const targetUser = targetAcc?.user || currentUser;
+
     await saveActualShiftToSupabase({
-      point_code: currentUser.workplace_code,
-      user_id: currentUser.id,
-      username: currentUser.username || currentUser.name,
+      point_code: targetPointCode,
+      user_id: shiftData.target_user_id || targetUser.id,
+      username: shiftData.target_username || targetUser.username || targetUser.name,
       date: shiftData.date,
       start_time: shiftData.start_time || '12:00',
       end_time: shiftData.end_time || '00:00',
-      rate_type: shiftData.rate_type || currentUser.default_rate_type || 'hourly',
-      hourly_rate: Number(shiftData.hourly_rate) || currentUser.hourly_rate || 350,
-      shift_flat_rate: Number(shiftData.shift_flat_rate) ?? currentUser.shift_flat_rate ?? 0,
-      sales_percent: Number(shiftData.sales_percent) ?? currentUser.sales_percent ?? 0,
+      rate_type: shiftData.rate_type || targetUser.default_rate_type || 'hourly',
+      hourly_rate: Number(shiftData.hourly_rate) || targetUser.hourly_rate || 350,
+      shift_flat_rate: Number(shiftData.shift_flat_rate) ?? targetUser.shift_flat_rate ?? 0,
+      sales_percent: Number(shiftData.sales_percent) ?? targetUser.sales_percent ?? 0,
       personal_sales: Number(shiftData.personal_sales) || 0,
-      shared_sales_percent: Number(shiftData.shared_sales_percent) ?? currentUser.shared_sales_percent ?? 0,
+      shared_sales_percent: Number(shiftData.shared_sales_percent) ?? targetUser.shared_sales_percent ?? 0,
       shared_sales: Number(shiftData.shared_sales) || 0,
       tips: Number(shiftData.tips) || 0,
       comment: shiftData.comment,
       is_day_off: shiftData.is_day_off ? 1 : 0,
     });
-    await fetchShiftsData(currentMonthStr, currentUser);
+    await Promise.all([
+      fetchShiftsData(currentMonthStr, currentUser),
+      fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser),
+    ]);
   };
 
   // Delete actual shift handler directly in Supabase
   const handleDeleteShift = async (shiftId: string) => {
     if (!currentUser) return;
     await deleteShiftInSupabase(shiftId);
-    await fetchShiftsData(currentMonthStr, currentUser);
+    await Promise.all([
+      fetchShiftsData(currentMonthStr, currentUser),
+      fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser),
+    ]);
   };
 
   // Save planned shift handler (ПЛАН) directly in Supabase
@@ -421,7 +508,10 @@ export default function App() {
       return [...filtered, saved];
     });
 
-    await fetchShiftsData(currentMonthStr, currentUser);
+    await Promise.all([
+      fetchShiftsData(currentMonthStr, currentUser),
+      fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser),
+    ]);
   };
 
   // Delete planned shift handler directly in Supabase
@@ -429,7 +519,10 @@ export default function App() {
     if (!currentUser) return;
     setPlannedShifts((prev) => prev.filter((s) => s.id !== shiftId));
     await deleteShiftInSupabase(shiftId);
-    await fetchShiftsData(currentMonthStr, currentUser);
+    await Promise.all([
+      fetchShiftsData(currentMonthStr, currentUser),
+      fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser),
+    ]);
   };
 
   // Generate cyclic pattern shifts handler (2/2, 3/3, 5/2) directly in Supabase
@@ -454,7 +547,10 @@ export default function App() {
       start_time: patternData.start_time,
       end_time: patternData.end_time,
     });
-    await fetchShiftsData(currentMonthStr, currentUser);
+    await Promise.all([
+      fetchShiftsData(currentMonthStr, currentUser),
+      fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser),
+    ]);
   };
 
   // Reset / Clear planned shifts for month directly in Supabase
@@ -487,7 +583,10 @@ export default function App() {
     } catch (e) {
       console.error('Reset shifts error:', e);
     }
-    await fetchShiftsData(currentMonthStr, currentUser);
+    await Promise.all([
+      fetchShiftsData(currentMonthStr, currentUser),
+      fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser),
+    ]);
   };
 
   // Shift swap actions on planned shifts (Биржа подмен) directly in Supabase
@@ -526,7 +625,10 @@ export default function App() {
     } catch (e) {
       console.error('Swap shift error:', e);
     }
-    await fetchShiftsData(currentMonthStr, currentUser);
+    await Promise.all([
+      fetchShiftsData(currentMonthStr, currentUser),
+      fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser),
+    ]);
   };
 
   // Personal rate settings save directly in Supabase
@@ -542,7 +644,14 @@ export default function App() {
     if (!currentUser) return;
     const updatedUser = await updateRateSettingsInSupabase(currentUser.id, settings);
     setCurrentUser(updatedUser);
-    await fetchShiftsData(currentMonthStr, updatedUser);
+    const updatedAccounts = linkedAccounts.map((acc) =>
+      acc.user.id === updatedUser.id ? { ...acc, user: updatedUser } : acc
+    );
+    setLinkedAccounts(updatedAccounts);
+    await Promise.all([
+      fetchShiftsData(currentMonthStr, updatedUser),
+      fetchCalendarShiftsData(currentMonthStr, updatedAccounts, updatedUser),
+    ]);
     if (updatedUser.workplace_code) {
       await fetchTeamMembers(updatedUser.workplace_code);
     }
@@ -645,6 +754,11 @@ export default function App() {
     setIsAddPointModalOpen(false);
     setActiveTgId('');
     setMyShifts([]);
+    setAllMyShifts([]);
+    setAllMyPlannedShifts([]);
+    setMultiPointStats({ totalEarned: 0, totalHours: 0, shiftsCount: 0 });
+    setStatsByPoint({});
+    setCalendarPointFilter('ALL');
     setPlannedShifts([]);
     setStats({ totalEarned: 0, totalHours: 0, shiftsCount: 0 });
     setPlanStats({ plannedTotalEarned: 0, plannedTotalHours: 0, plannedShiftsCount: 0 });
@@ -664,7 +778,9 @@ export default function App() {
   const handleAccountsResolved = (accounts: LinkedPointAccount[], selected: LinkedPointAccount) => {
     sessionStorage.removeItem('chaspik_manual_logout');
     const merged = accounts.length > 0 ? accounts : [selected];
-    setLinkedAccounts((prev) => (isAddPointModalOpen ? mergeAccountsList(prev, merged) : merged));
+    const nextAccounts = isAddPointModalOpen ? mergeAccountsList(linkedAccounts, merged) : merged;
+    setLinkedAccounts(nextAccounts);
+    setCalendarPointFilter('ALL');
     setCurrentUser(selected.user);
     setIsAddPointModalOpen(false);
 
@@ -679,12 +795,13 @@ export default function App() {
     }
 
     fetchShiftsData(currentMonthStr, selected.user);
+    fetchCalendarShiftsData(currentMonthStr, nextAccounts, selected.user);
     if (selected.user.workplace_code) {
       fetchTeamMembers(selected.user.workplace_code);
     }
   };
 
-  // Switch between linked points directly from Header dropdown
+  // Switch between linked points (Header dropdown or TeamScheduleTab selector)
   const handleSwitchPoint = (account: LinkedPointAccount) => {
     setMyShifts([]);
     setPlannedShifts([]);
@@ -705,6 +822,24 @@ export default function App() {
     if (account.user.workplace_code) {
       fetchTeamMembers(account.user.workplace_code);
     }
+  };
+
+  // Callback after adding a new point directly inside active session (AddPointModal)
+  const handlePointAddedFromModal = (
+    addedAccount: LinkedPointAccount,
+    allAccounts: LinkedPointAccount[]
+  ) => {
+    const merged = mergeAccountsList(linkedAccounts, allAccounts.length > 0 ? allAccounts : [addedAccount]);
+    setLinkedAccounts(merged);
+    setCalendarPointFilter('ALL');
+    setIsAddPointModalOpen(false);
+
+    // Switch Team Schedule active point to the newly added point if user is currently on team tab,
+    // and always refresh multi-point calendar totals & shifts across all points
+    if (activeTab === 'team') {
+      handleSwitchPoint(addedAccount);
+    }
+    fetchCalendarShiftsData(currentMonthStr, merged, currentUser);
   };
 
   // Workplace joined callback
@@ -757,7 +892,37 @@ export default function App() {
     );
   }
 
-  const editingShift = myShifts.find((s) => s.date === editingDate);
+  const useMultiPointCalendar = !isSuperadmin && linkedAccounts.length > 0;
+  const visibleCalendarShifts = useMultiPointCalendar
+    ? calendarPointFilter === 'ALL'
+      ? allMyShifts
+      : allMyShifts.filter((s) => (s.workplace_code || s.workplace_id) === calendarPointFilter)
+    : myShifts;
+  const visibleCalendarPlannedShifts = useMultiPointCalendar
+    ? calendarPointFilter === 'ALL'
+      ? allMyPlannedShifts
+      : allMyPlannedShifts.filter((ps) => (ps.workplace_code || ps.workplace_id) === calendarPointFilter)
+    : plannedShifts;
+  const visibleCalendarStats = useMultiPointCalendar
+    ? calendarPointFilter === 'ALL'
+      ? multiPointStats
+      : statsByPoint[calendarPointFilter] || { totalEarned: 0, totalHours: 0, shiftsCount: 0 }
+    : stats;
+
+  const shiftsOnEditingDate = visibleCalendarShifts.filter((s) => s.date === editingDate);
+  const editingShift =
+    editingShiftItem ||
+    (linkedAccounts.length <= 1 ? shiftsOnEditingDate[0] : undefined);
+
+  const shiftModalDefaultPointCode = (() => {
+    if (editingShift?.workplace_code) return editingShift.workplace_code;
+    if (editingPrefillPlanned?.workplace_code) return editingPrefillPlanned.workplace_code;
+    if (calendarPointFilter !== 'ALL') return calendarPointFilter;
+    // Suggest the first point that doesn't yet have a shift on editingDate
+    const usedCodes = new Set(shiftsOnEditingDate.map((s) => s.workplace_code || s.workplace_id));
+    const unusedAcc = linkedAccounts.find((a) => !usedCodes.has(a.workplace.code));
+    return unusedAcc?.workplace.code || currentUser.workplace_code;
+  })();
 
   // 4. Main Interface with Bottom Tabs
   return (
@@ -825,24 +990,34 @@ export default function App() {
           {activeTab === 'wallet' ? (
             <div key="tab-wallet-content" className="min-h-full flex flex-col justify-between">
               <div>
-                {/* Financial Dashboard (FACTUAL SALARY ONLY) */}
+                {/* Financial Dashboard (FACTUAL SALARY ACROSS POINTS) */}
                 <FinancialDashboard
-                  stats={stats}
+                  stats={visibleCalendarStats}
                   monthName={currentMonthLocative}
-                  user={currentUser}
+                  user={
+                    calendarPointFilter !== 'ALL'
+                      ? linkedAccounts.find((a) => a.workplace.code === calendarPointFilter)?.user || currentUser
+                      : currentUser
+                  }
                   onOpenRateSettings={() => {
                     if (!isSuperadmin) setRateSettingsOpen(true);
                   }}
                   isSuperadmin={isSuperadmin}
+                  linkedAccounts={linkedAccounts}
+                  selectedPointFilter={calendarPointFilter}
+                  onSelectPointFilter={setCalendarPointFilter}
+                  onAddPoint={() => setIsAddPointModalOpen(true)}
                 />
 
-                {/* Month Interactive Calendar Grid (FACT + PLAN overlay) */}
+                {/* Month Interactive Calendar Grid (MULTI-POINT FACT + PLAN overlay) */}
                 <CalendarMonth
                   currentDate={currentDate}
                   selectedDate={selectedDate}
-                  shifts={myShifts}
-                  plannedShifts={plannedShifts}
+                  shifts={visibleCalendarShifts}
+                  plannedShifts={visibleCalendarPlannedShifts}
                   currentUser={currentUser}
+                  linkedAccounts={linkedAccounts}
+                  selectedPointFilter={calendarPointFilter}
                   onSelectDate={(d) => setSelectedDate(d)}
                   onOpenShiftModal={handleOpenShiftModal}
                   onConfirmPlan={handleConfirmPlan}
@@ -866,7 +1041,7 @@ export default function App() {
               </div>
             </div>
           ) : (
-            /* Team Schedule & Shift Swap Exchange Tab (PLAN) */
+            /* Team Schedule & Shift Swap Exchange Tab (PLAN for active point) */
             <TeamScheduleTab
               key="tab-team-content"
               plannedShifts={plannedShifts}
@@ -874,6 +1049,10 @@ export default function App() {
               teamMembers={teamMembers}
               planStats={planStats}
               onlineCount={onlineCount}
+              linkedAccounts={linkedAccounts}
+              onSwitchPoint={handleSwitchPoint}
+              onAddPoint={() => setIsAddPointModalOpen(true)}
+              isSuperadmin={isSuperadmin}
               onTakeSwap={(shiftId) => handleSwapAction(shiftId, 'take')}
               onRequestSwap={(shiftId, note) => handleSwapAction(shiftId, 'request', note)}
               onCancelSwap={(shiftId) => handleSwapAction(shiftId, 'cancel')}
@@ -936,8 +1115,15 @@ export default function App() {
             isOpen={shiftModalOpen}
             dateStr={editingDate}
             existingShift={editingShift}
+            prefillFromPlan={editingPrefillPlanned}
             currentUser={currentUser}
-            onClose={() => setShiftModalOpen(false)}
+            linkedAccounts={linkedAccounts}
+            defaultPointCode={shiftModalDefaultPointCode}
+            onClose={() => {
+              setShiftModalOpen(false);
+              setEditingShiftItem(undefined);
+              setEditingPrefillPlanned(undefined);
+            }}
             onSave={handleSaveShift}
             onDelete={handleDeleteShift}
             onSwapAction={(id, act, note) => handleSwapAction(id, act, note)}
@@ -964,16 +1150,14 @@ export default function App() {
           />
         )}
 
-        {isAddPointModalOpen && !isSuperadmin && (
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm overflow-y-auto">
-            <StartScreen
-              key="add-point-modal-screen"
-              tgId={currentUser.telegram_id || activeTgId || currentUser.tg_id}
-              onSuccess={handleWorkplaceJoined}
-              onAccountsResolved={handleAccountsResolved}
-              onCancel={() => setIsAddPointModalOpen(false)}
-            />
-          </div>
+        {isAddPointModalOpen && currentUser && !isSuperadmin && (
+          <AddPointModal
+            isOpen={isAddPointModalOpen}
+            currentUser={currentUser}
+            linkedAccounts={linkedAccounts}
+            onClose={() => setIsAddPointModalOpen(false)}
+            onPointAdded={handlePointAddedFromModal}
+          />
         )}
 
       </div>

@@ -1,7 +1,8 @@
 import React from 'react';
-import { ChevronLeft, ChevronRight, Plus, Check, Clock, CalendarDays, Sparkles } from 'lucide-react';
-import { Shift, PlannedShift, User } from '../types';
+import { ChevronLeft, ChevronRight, Plus, Check } from 'lucide-react';
+import { Shift, PlannedShift, User, LinkedPointAccount } from '../types';
 import { triggerHaptic } from '../lib/telegram';
+import { getPointColorTheme } from '../lib/pointColors';
 
 interface CalendarMonthProps {
   currentDate: Date;
@@ -9,9 +10,11 @@ interface CalendarMonthProps {
   shifts: Shift[]; // Fact
   plannedShifts?: PlannedShift[]; // Plan
   currentUser?: User | null;
+  linkedAccounts?: LinkedPointAccount[];
+  selectedPointFilter?: string;
   onSelectDate: (dateStr: string) => void;
-  onOpenShiftModal: (dateStr: string, prefillFromPlan?: PlannedShift) => void;
-  onConfirmPlan?: (dateStr: string) => Promise<void>;
+  onOpenShiftModal: (dateStr: string, prefillFromPlan?: PlannedShift, existingShift?: Shift) => void;
+  onConfirmPlan?: (dateStr: string, plannedShift?: PlannedShift) => Promise<void>;
   onChangeMonth: (delta: number) => void;
 }
 
@@ -28,6 +31,8 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
   shifts,
   plannedShifts = [],
   currentUser,
+  linkedAccounts = [],
+  selectedPointFilter = 'ALL',
   onSelectDate,
   onOpenShiftModal,
   onConfirmPlan,
@@ -36,46 +41,57 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
 
-  // First day of current month (0=Sun, 1=Mon, ..., 6=Sat)
   const firstDay = new Date(year, month, 1);
   const startDayOfWeek = (firstDay.getDay() + 6) % 7; // Monday=0, Sunday=6
-
-  // Total days in current month
   const daysInMonth = new Date(year, month + 1, 0).getDate();
-
-  // Days in previous month
   const prevMonthDays = new Date(year, month, 0).getDate();
 
-  // Shift map for instant lookup of ACTUAL shifts by date YYYY-MM-DD
-  const actualShiftMap = new Map<string, Shift>();
-  shifts.forEach((s) => {
-    actualShiftMap.set(s.date, s);
+  // Collect all valid IDs / usernames belonging to the current user across all linked points
+  const myIdentifiers = new Set<string>();
+  if (currentUser?.id) myIdentifiers.add(currentUser.id);
+  if (currentUser?.username) myIdentifiers.add(currentUser.username.toLowerCase());
+  if (currentUser?.name) myIdentifiers.add(currentUser.name.toLowerCase());
+  linkedAccounts.forEach((acc) => {
+    if (acc.user.id) myIdentifiers.add(acc.user.id);
+    if (acc.user.username) myIdentifiers.add(acc.user.username.toLowerCase());
+    if (acc.user.name) myIdentifiers.add(acc.user.name.toLowerCase());
   });
 
-  // Planned shift map for current user by date YYYY-MM-DD
-  const plannedShiftMap = new Map<string, PlannedShift>();
+  // Group ACTUAL shifts by date (supports multiple points on the same date)
+  const actualShiftsByDate = new Map<string, Shift[]>();
+  shifts.forEach((s) => {
+    const arr = actualShiftsByDate.get(s.date) || [];
+    arr.push(s);
+    actualShiftsByDate.set(s.date, arr);
+  });
+
+  // Group user's PLANNED shifts by date
+  const plannedShiftsByDate = new Map<string, PlannedShift[]>();
   plannedShifts.forEach((ps) => {
-    if (ps.user_id === currentUser?.id) {
-      plannedShiftMap.set(ps.date, ps);
+    const isMine =
+      myIdentifiers.has(ps.user_id) ||
+      (ps.user_id && myIdentifiers.has(ps.user_id.toLowerCase())) ||
+      (ps.user_name && myIdentifiers.has(ps.user_name.toLowerCase()));
+    if (isMine) {
+      const arr = plannedShiftsByDate.get(ps.date) || [];
+      arr.push(ps);
+      plannedShiftsByDate.set(ps.date, arr);
     }
   });
 
-  // Today string using local date values (prevents timezone day offset)
   const now = new Date();
   const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
-  // Build grid calendar cells
   interface DayCell {
     dayNum: number;
     isCurrentMonth: boolean;
     dateStr: string;
-    actualShift?: Shift;
-    plannedShift?: PlannedShift;
+    actualShifts: Shift[];
+    plannedShifts: PlannedShift[];
   }
 
   const cells: DayCell[] = [];
 
-  // Helper to format local date string YYYY-MM-DD
   const toLocalDateStr = (y: number, m: number, d: number) => {
     const target = new Date(y, m, d);
     const targetY = target.getFullYear();
@@ -84,7 +100,6 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
     return `${targetY}-${targetM}-${targetD}`;
   };
 
-  // Trailing previous month days
   for (let i = startDayOfWeek - 1; i >= 0; i--) {
     const dayNum = prevMonthDays - i;
     const dateStr = toLocalDateStr(year, month - 1, dayNum);
@@ -92,24 +107,22 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
       dayNum,
       isCurrentMonth: false,
       dateStr,
-      actualShift: actualShiftMap.get(dateStr),
-      plannedShift: plannedShiftMap.get(dateStr),
+      actualShifts: actualShiftsByDate.get(dateStr) || [],
+      plannedShifts: plannedShiftsByDate.get(dateStr) || [],
     });
   }
 
-  // Current month days
   for (let d = 1; d <= daysInMonth; d++) {
     const dateStr = toLocalDateStr(year, month, d);
     cells.push({
       dayNum: d,
       isCurrentMonth: true,
       dateStr,
-      actualShift: actualShiftMap.get(dateStr),
-      plannedShift: plannedShiftMap.get(dateStr),
+      actualShifts: actualShiftsByDate.get(dateStr) || [],
+      plannedShifts: plannedShiftsByDate.get(dateStr) || [],
     });
   }
 
-  // Trailing next month days to fill rows of 7
   const remainingCells = 7 - (cells.length % 7);
   if (remainingCells < 7) {
     for (let d = 1; d <= remainingCells; d++) {
@@ -118,8 +131,8 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
         dayNum: d,
         isCurrentMonth: false,
         dateStr,
-        actualShift: actualShiftMap.get(dateStr),
-        plannedShift: plannedShiftMap.get(dateStr),
+        actualShifts: actualShiftsByDate.get(dateStr) || [],
+        plannedShifts: plannedShiftsByDate.get(dateStr) || [],
       });
     }
   }
@@ -131,18 +144,42 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
 
   const formatSelectedDateTitle = (dStr: string) => {
     if (!dStr) return '';
-    const [y, m, d] = dStr.split('-').map(Number);
+    const [, m, d] = dStr.split('-').map(Number);
     const mName = MONTH_NAMES[(m || 1) - 1]?.toLowerCase() || '';
     return `${d} ${mName}`;
   };
 
-  const currentActualShift = actualShiftMap.get(selectedDate);
-  const currentPlannedShift = plannedShiftMap.get(selectedDate);
+  const getShiftPointCode = (item: { workplace_code?: string; workplace_id?: string }) => {
+    return item.workplace_code || item.workplace_id || currentUser?.workplace_code || '';
+  };
+
+  const getShiftPointName = (item: { workplace_name?: string; workplace_code?: string; workplace_id?: string }) => {
+    if (item.workplace_name) return item.workplace_name;
+    const code = getShiftPointCode(item);
+    const matched = linkedAccounts.find((a) => a.workplace.code === code);
+    return matched?.workplace.name || code || 'Точка';
+  };
+
+  const selectedActualShiftsAll = actualShiftsByDate.get(selectedDate) || [];
+  const selectedActualWorkShifts = selectedActualShiftsAll.filter((s) => !s.is_day_off);
+  const selectedActualDayOffShifts = selectedActualShiftsAll.filter((s) => s.is_day_off);
+  const confirmedPointCodesOnSelectedDate = new Set(
+    selectedActualWorkShifts.map((s) => getShiftPointCode(s).toUpperCase())
+  );
+
+  // Unconfirmed planned shifts on selected date (not yet turned into actual shifts on the same point)
+  const selectedPlannedWorkShifts = (plannedShiftsByDate.get(selectedDate) || []).filter((ps) => {
+    if (ps.is_day_off) return false;
+    const pCode = getShiftPointCode(ps).toUpperCase();
+    return !confirmedPointCodesOnSelectedDate.has(pCode);
+  });
+
+  const hasMultiplePoints = linkedAccounts.length > 1;
 
   return (
     <div className="px-4 py-3">
       {/* Title & Month Navigation */}
-      <div className="flex items-center justify-between mb-3">
+      <div className="flex items-center justify-between mb-2.5">
         <div className="flex items-center gap-2">
           <h2 className="text-base font-bold text-gray-900 dark:text-gray-100 font-sans">
             Календарь смен
@@ -179,6 +216,27 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
         </div>
       </div>
 
+      {/* Multi-point Color Legend */}
+      {hasMultiplePoints && (
+        <div className="mb-2.5 flex items-center gap-2 flex-wrap px-1">
+          {linkedAccounts
+            .filter((acc) => selectedPointFilter === 'ALL' || acc.workplace.code === selectedPointFilter)
+            .map((acc) => {
+              const theme = getPointColorTheme(acc.workplace.code, linkedAccounts);
+              return (
+                <div
+                  key={`legend-${acc.workplace.code}-${acc.user.id}`}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-gray-600 dark:text-gray-300 bg-gray-100/80 dark:bg-neutral-800/80 px-2 py-0.5 rounded-md border border-gray-200/70 dark:border-neutral-700/60"
+                >
+                  <span className={`w-2 h-2 rounded-full ${theme.dot}`} />
+                  <span className="truncate max-w-[115px]">{acc.workplace.name || acc.workplace.code}</span>
+                  <span className="text-[9px] font-mono text-gray-400">{acc.workplace.code}</span>
+                </div>
+              );
+            })}
+        </div>
+      )}
+
       {/* Calendar container */}
       <div className="relative bg-white dark:bg-neutral-900 rounded-2xl p-3 border border-gray-100 dark:border-neutral-800 shadow-sm">
         {/* Weekday headers */}
@@ -200,9 +258,17 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
           {cells.map((cell, idx) => {
             const isSelected = cell.dateStr === selectedDate;
             const isToday = cell.dateStr === todayStr;
-            const hasActualShift = cell.actualShift && !cell.actualShift.is_day_off;
-            const hasPlannedShift = !hasActualShift && cell.plannedShift && !cell.plannedShift.is_day_off;
-            const isDayOff = cell.actualShift && cell.actualShift.is_day_off;
+
+            const actualWork = cell.actualShifts.filter((s) => !s.is_day_off);
+            const confirmedCodes = new Set(actualWork.map((s) => getShiftPointCode(s).toUpperCase()));
+            const unconfirmedPlanned = cell.plannedShifts.filter(
+              (ps) => !ps.is_day_off && !confirmedCodes.has(getShiftPointCode(ps).toUpperCase())
+            );
+            const isDayOffOnly = actualWork.length === 0 && cell.actualShifts.some((s) => s.is_day_off);
+
+            const totalDayHours = Math.round(
+              actualWork.reduce((sum, s) => sum + (Number(s.hours_worked) || 0), 0) * 10
+            ) / 10;
 
             return (
               <button
@@ -223,43 +289,57 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
                   {cell.dayNum}
                 </span>
 
-                {/* Status Indicator */}
-                <div className="mt-1 flex items-center justify-center">
-                  {/* Confirmed Actual Shift -> Solid Green Dot */}
-                  {hasActualShift && (
-                    <div
-                      className={`w-2 h-2 rounded-full transition-transform ${
-                        isSelected ? 'bg-white' : 'bg-emerald-500 shadow-sm shadow-emerald-500/50'
-                      }`}
-                    />
-                  )}
+                {/* Multi-point Status Dots */}
+                <div className="mt-1 flex items-center justify-center gap-0.5 flex-wrap max-w-full px-0.5">
+                  {actualWork.map((s) => {
+                    const pCode = getShiftPointCode(s);
+                    const theme = getPointColorTheme(pCode, linkedAccounts);
+                    return (
+                      <div
+                        key={`dot-fact-${s.id}`}
+                        className={`w-2 h-2 rounded-full transition-transform ${
+                          isSelected
+                            ? `${hasMultiplePoints ? theme.dot : 'bg-white'} ring-1 ring-white`
+                            : `${theme.dot} shadow-xs`
+                        }`}
+                      />
+                    );
+                  })}
 
-                  {/* Planned Shift Not Confirmed Yet -> Blue Outline Pulse */}
-                  {hasPlannedShift && (
-                    <div
-                      className={`w-2 h-2 rounded-full border-2 transition-transform ${
-                        isSelected ? 'border-white bg-white/40' : 'border-blue-500 bg-blue-100 animate-pulse'
-                      }`}
-                    />
-                  )}
+                  {unconfirmedPlanned.map((ps) => {
+                    const pCode = getShiftPointCode(ps);
+                    const theme = getPointColorTheme(pCode, linkedAccounts);
+                    return (
+                      <div
+                        key={`dot-plan-${ps.id}`}
+                        className={`w-2 h-2 rounded-full border-2 transition-transform ${
+                          isSelected
+                            ? 'border-white bg-white/40'
+                            : hasMultiplePoints
+                            ? `${theme.dot} opacity-55 border-blue-600 animate-pulse`
+                            : 'border-blue-500 bg-blue-100 animate-pulse'
+                        }`}
+                      />
+                    );
+                  })}
 
-                  {isDayOff && (
+                  {isDayOffOnly && (
                     <div className="w-1.5 h-1.5 rounded-full bg-gray-400/60 dark:bg-neutral-600" />
                   )}
                 </div>
 
-                {/* Mini hours badge */}
-                {hasActualShift && (
+                {/* Mini hours / plan badge */}
+                {actualWork.length > 0 && (
                   <span
                     className={`text-[9px] font-bold mt-0.5 leading-none ${
                       isSelected ? 'text-blue-100' : 'text-emerald-600 dark:text-emerald-400'
                     }`}
                   >
-                    {cell.actualShift?.hours_worked}ч
+                    {totalDayHours}ч
                   </span>
                 )}
 
-                {hasPlannedShift && (
+                {actualWork.length === 0 && unconfirmedPlanned.length > 0 && (
                   <span
                     className={`text-[8px] font-extrabold mt-0.5 leading-none uppercase ${
                       isSelected ? 'text-blue-100' : 'text-blue-500 dark:text-blue-400'
@@ -278,7 +358,7 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
           <button
             onClick={() => {
               triggerHaptic('medium');
-              onOpenShiftModal(selectedDate || todayStr, currentPlannedShift);
+              onOpenShiftModal(selectedDate || todayStr, selectedPlannedWorkShifts[0]);
             }}
             className="w-12 h-12 rounded-full bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-white flex items-center justify-center shadow-lg shadow-emerald-500/40 transition-transform"
             title="Внести фактическую смену"
@@ -289,102 +369,170 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
         </div>
       </div>
 
-      {/* Selected day summary bar below calendar */}
+      {/* Selected day summary bar(s) below calendar */}
       {selectedDate && (
-        <div className="mt-4 pt-1">
-          {/* CASE 1: ACTUAL SHIFT IS CONFIRMED */}
-          {currentActualShift && !currentActualShift.is_day_off ? (
-            <div
-              key={`summary-actual-${selectedDate}`}
-              onClick={() => onOpenShiftModal(selectedDate)}
-              className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/40 flex items-center justify-between cursor-pointer hover:border-emerald-400 transition"
-            >
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-emerald-500 text-white flex items-center justify-center flex-shrink-0 font-bold text-xs">
-                  ФАКТ
-                </div>
-                <div>
-                  <div className="text-xs font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
-                    <span>
-                      {formatSelectedDateTitle(selectedDate)}: {currentActualShift.start_time} – {currentActualShift.end_time} ({currentActualShift.hours_worked}ч)
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-emerald-700 dark:text-emerald-300 mt-0.5">
-                    {currentActualShift.rate_type === 'hourly' && `Почасовая (${currentActualShift.hourly_rate} ₽/ч)`}
-                    {currentActualShift.rate_type === 'percent' && `Личный ${currentActualShift.sales_percent}%${(currentActualShift.shared_sales_percent ?? 0) > 0 ? ` + от точки ${currentActualShift.shared_sales_percent}%` : ''}`}
-                    {currentActualShift.rate_type === 'fixed_shift' && `Оклад за выход (${currentActualShift.shift_flat_rate} ₽)`}
-                    {currentActualShift.rate_type === 'combined' && (
-                      <span>
-                        Комбинированная
-                        {(currentActualShift.personal_sales_earned ?? 0) > 0 ? ` (+${(currentActualShift.personal_sales_earned ?? 0).toLocaleString('ru-RU')}₽ личн.%)` : ''}
-                        {(currentActualShift.shared_sales_earned ?? 0) > 0 ? ` (+${(currentActualShift.shared_sales_earned ?? 0).toLocaleString('ru-RU')}₽ касса)` : ''}
-                      </span>
-                    )}
-                    {currentActualShift.tips > 0 && ` + чай ${currentActualShift.tips} ₽`}
-                  </div>
-                </div>
-              </div>
+        <div className="mt-4 pt-1 space-y-2.5">
+          {/* ACTUAL SHIFTS FOR SELECTED DAY (across all visible points) */}
+          {selectedActualWorkShifts.map((shift) => {
+            const pCode = getShiftPointCode(shift);
+            const pName = getShiftPointName(shift);
+            const theme = getPointColorTheme(pCode, linkedAccounts);
 
-              <div className="text-right">
-                <span className="text-sm font-extrabold text-emerald-700 dark:text-emerald-300 font-mono block">
-                  +{currentActualShift.total_earned.toLocaleString('ru-RU')} ₽
-                </span>
-                <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">
-                  В расчете ЗП
-                </span>
-              </div>
-            </div>
-          ) : /* CASE 2: NO ACTUAL SHIFT, BUT PLANNED SHIFT EXISTS FOR CURRENT USER */
-          currentPlannedShift && !currentPlannedShift.is_day_off ? (
-            <div
-              key={`summary-planned-${selectedDate}`}
-              className="p-3.5 rounded-2xl bg-blue-50/80 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/50 flex flex-col gap-2.5"
-            >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <div className="w-7 h-7 rounded-lg bg-blue-500 text-white flex items-center justify-center font-bold text-[10px]">
-                    ПЛАН
-                  </div>
-                  <div>
-                    <div className="text-xs font-bold text-blue-900 dark:text-blue-200">
-                      {formatSelectedDateTitle(selectedDate)}: {currentPlannedShift.start_time} – {currentPlannedShift.end_time} ({currentPlannedShift.hours_worked}ч)
-                    </div>
-                    <div className="text-[11px] text-blue-700 dark:text-blue-300">
-                      По плану: <b className="font-mono">{(currentPlannedShift.planned_earned || Math.round((currentPlannedShift.hours_worked || 0) * (currentUser?.hourly_rate || 350))).toLocaleString('ru-RU')} ₽</b> (не зачислено в ЗП)
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={async () => {
-                  triggerHaptic('medium');
-                  if (onConfirmPlan) {
-                    await onConfirmPlan(selectedDate);
-                  } else {
-                    onOpenShiftModal(selectedDate, currentPlannedShift);
-                  }
-                }}
-                className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer"
+            return (
+              <div
+                key={`summary-actual-${shift.id}`}
+                onClick={() => onOpenShiftModal(selectedDate, undefined, shift)}
+                className={`p-3.5 rounded-2xl border flex items-center justify-between cursor-pointer hover:brightness-98 transition ${
+                  hasMultiplePoints
+                    ? `${theme.cardBg} ${theme.cardBorder}`
+                    : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/40 hover:border-emerald-400'
+                }`}
               >
-                <Check className="w-4 h-4" />
-                <span>⚡ Подтвердить как отработанную (ФАКТ)</span>
-              </button>
-            </div>
-          ) : currentActualShift?.is_day_off ? (
-            <div
-              key={`summary-off-${selectedDate}`}
-              onClick={() => onOpenShiftModal(selectedDate)}
-              className="p-3 rounded-xl bg-gray-50 dark:bg-neutral-800/60 border border-gray-200 dark:border-neutral-700 flex items-center justify-between cursor-pointer"
-            >
-              <div className="text-xs text-gray-500 font-medium">
-                📅 {formatSelectedDateTitle(selectedDate)} — Отмечен как выходной
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className={`w-8 h-8 rounded-xl text-white flex items-center justify-center flex-shrink-0 font-bold text-xs ${
+                      hasMultiplePoints ? theme.dot : 'bg-emerald-500'
+                    }`}
+                  >
+                    ФАКТ
+                  </div>
+                  <div className="min-w-0">
+                    {/* Point marker badge */}
+                    <div className="flex items-center gap-1.5 mb-0.5 flex-wrap">
+                      <span
+                        className={`inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded border ${theme.badge}`}
+                      >
+                        <span className={`w-1.5 h-1.5 rounded-full ${theme.dot}`} />
+                        <span className="truncate max-w-[140px]">{pName}</span>
+                        {pCode && <span className="font-mono opacity-80">({pCode})</span>}
+                      </span>
+                    </div>
+
+                    <div className="text-xs font-bold text-gray-900 dark:text-gray-100 flex items-center gap-1.5">
+                      <span>
+                        {formatSelectedDateTitle(selectedDate)}: {shift.start_time} – {shift.end_time} ({shift.hours_worked}ч)
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-gray-600 dark:text-gray-300 mt-0.5">
+                      {shift.rate_type === 'hourly' && `Почасовая (${shift.hourly_rate} ₽/ч)`}
+                      {shift.rate_type === 'percent' &&
+                        `Личный ${shift.sales_percent}%${
+                          (shift.shared_sales_percent ?? 0) > 0 ? ` + от точки ${shift.shared_sales_percent}%` : ''
+                        }`}
+                      {shift.rate_type === 'fixed_shift' && `Оклад за выход (${shift.shift_flat_rate} ₽)`}
+                      {shift.rate_type === 'combined' && (
+                        <span>
+                          Комбинированная
+                          {(shift.personal_sales_earned ?? 0) > 0
+                            ? ` (+${(shift.personal_sales_earned ?? 0).toLocaleString('ru-RU')}₽ личн.%)`
+                            : ''}
+                          {(shift.shared_sales_earned ?? 0) > 0
+                            ? ` (+${(shift.shared_sales_earned ?? 0).toLocaleString('ru-RU')}₽ касса)`
+                            : ''}
+                        </span>
+                      )}
+                      {shift.tips > 0 && ` + чай ${shift.tips} ₽`}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="text-right flex-shrink-0 pl-2">
+                  <span className={`text-sm font-extrabold font-mono block ${hasMultiplePoints ? theme.accentText : 'text-emerald-700 dark:text-emerald-300'}`}>
+                    +{shift.total_earned.toLocaleString('ru-RU')} ₽
+                  </span>
+                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">
+                    В расчете ЗП
+                  </span>
+                </div>
               </div>
-              <span className="text-xs text-blue-600 font-semibold">Изменить</span>
-            </div>
-          ) : (
-            /* CASE 3: NO SHIFTS RECORDED */
+            );
+          })}
+
+          {/* UNCONFIRMED PLANNED SHIFTS FOR SELECTED DAY */}
+          {selectedPlannedWorkShifts.map((plannedShift) => {
+            const pCode = getShiftPointCode(plannedShift);
+            const pName = getShiftPointName(plannedShift);
+            const theme = getPointColorTheme(pCode, linkedAccounts);
+            const matchedAcc = linkedAccounts.find((a) => a.workplace.code === pCode);
+            const fallbackRate = matchedAcc?.user.hourly_rate || currentUser?.hourly_rate || 350;
+
+            return (
+              <div
+                key={`summary-planned-${plannedShift.id}`}
+                className="p-3.5 rounded-2xl bg-blue-50/80 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/50 flex flex-col gap-2.5"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-7 h-7 rounded-lg bg-blue-500 text-white flex items-center justify-center font-bold text-[10px] flex-shrink-0">
+                      ПЛАН
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 mb-0.5 flex-wrap">
+                        <span
+                          className={`inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded border ${theme.badge}`}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full ${theme.dot}`} />
+                          <span className="truncate max-w-[140px]">{pName}</span>
+                          {pCode && <span className="font-mono opacity-80">({pCode})</span>}
+                        </span>
+                      </div>
+                      <div className="text-xs font-bold text-blue-900 dark:text-blue-200">
+                        {formatSelectedDateTitle(selectedDate)}: {plannedShift.start_time} – {plannedShift.end_time} ({plannedShift.hours_worked}ч)
+                      </div>
+                      <div className="text-[11px] text-blue-700 dark:text-blue-300">
+                        По плану:{' '}
+                        <b className="font-mono">
+                          {(
+                            plannedShift.planned_earned ||
+                            Math.round((plannedShift.hours_worked || 0) * fallbackRate)
+                          ).toLocaleString('ru-RU')}{' '}
+                          ₽
+                        </b>{' '}
+                        (не зачислено в ЗП)
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    triggerHaptic('medium');
+                    if (onConfirmPlan) {
+                      await onConfirmPlan(selectedDate, plannedShift);
+                    } else {
+                      onOpenShiftModal(selectedDate, plannedShift);
+                    }
+                  }}
+                  className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>⚡ Подтвердить как отработанную (ФАКТ)</span>
+                </button>
+              </div>
+            );
+          })}
+
+          {/* DAY OFF ONLY */}
+          {selectedActualWorkShifts.length === 0 &&
+            selectedPlannedWorkShifts.length === 0 &&
+            selectedActualDayOffShifts.length > 0 && (
+              <div
+                key={`summary-off-${selectedDate}`}
+                onClick={() => onOpenShiftModal(selectedDate, undefined, selectedActualDayOffShifts[0])}
+                className="p-3 rounded-xl bg-gray-50 dark:bg-neutral-800/60 border border-gray-200 dark:border-neutral-700 flex items-center justify-between cursor-pointer"
+              >
+                <div className="text-xs text-gray-500 font-medium">
+                  📅 {formatSelectedDateTitle(selectedDate)} — Отмечен как выходной
+                </div>
+                <span className="text-xs text-blue-600 font-semibold">Изменить</span>
+              </div>
+            )}
+
+          {/* EMPTY DAY / ADD ADDITIONAL SHIFT BUTTON WHEN WORKING MULTIPLE POINTS */}
+          {selectedActualWorkShifts.length === 0 &&
+          selectedPlannedWorkShifts.length === 0 &&
+          selectedActualDayOffShifts.length === 0 ? (
             <div
               key={`summary-none-${selectedDate}`}
               onClick={() => onOpenShiftModal(selectedDate)}
@@ -397,9 +545,25 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
                 <Plus className="w-3.5 h-3.5" /> Внести факт
               </span>
             </div>
+          ) : (
+            hasMultiplePoints &&
+            selectedActualWorkShifts.length < linkedAccounts.length && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  onOpenShiftModal(selectedDate);
+                }}
+                className="w-full py-2.5 px-3 rounded-xl border border-dashed border-gray-200 dark:border-neutral-700 text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/20 flex items-center justify-center gap-1.5 transition cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Добавить смену на другую точку за {formatSelectedDateTitle(selectedDate)}</span>
+              </button>
+            )
           )}
         </div>
       )}
     </div>
   );
 };
+

@@ -11,6 +11,7 @@ export interface User {
   tg_username?: string;
   tg_name?: string;
   login_alias?: string;
+  profile_group_id?: string;
   username?: string;
   workplace_id?: string;
   name: string;
@@ -58,6 +59,8 @@ export interface Shift {
   id: string;
   user_id: string;
   workplace_id: string;
+  workplace_code?: string;
+  workplace_name?: string;
   date: string; // YYYY-MM-DD
   is_day_off: number; // 0 or 1
   start_time: string; // "12:00"
@@ -90,6 +93,8 @@ export interface PlannedShift {
   id: string;
   user_id: string;
   workplace_id: string;
+  workplace_code?: string;
+  workplace_name?: string;
   date: string; // YYYY-MM-DD
   is_day_off: number; // 0 or 1
   start_time: string; // "12:00"

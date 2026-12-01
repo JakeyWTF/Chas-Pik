@@ -57,6 +57,19 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
     }
   }, [user, isOpen]);
 
+  // Lock background page scroll while settings modal is open
+  useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    const prevOverscroll = document.body.style.overscrollBehavior;
+    document.body.style.overflow = 'hidden';
+    document.body.style.overscrollBehavior = 'contain';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.body.style.overscrollBehavior = prevOverscroll;
+    };
+  }, [isOpen]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (password.trim()) {
@@ -100,76 +113,93 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
   if (!isOpen || !user) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="relative w-full max-w-md bg-white dark:bg-neutral-900 rounded-3xl p-6 shadow-2xl border border-gray-100 dark:border-neutral-800 text-gray-900 dark:text-gray-100">
-        <button
-          onClick={onClose}
-          className="absolute top-4 right-4 p-1.5 rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 transition"
-        >
-          <X className="w-5 h-5" />
-        </button>
-
-        <div className="flex items-center gap-2 mb-4">
-          <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/50 flex items-center justify-center text-blue-600 dark:text-blue-400">
-            <Settings className="w-5 h-5" />
-          </div>
-          <div>
-            <h3 className="text-lg font-bold font-sans">
-              Настройки личного профиля
-            </h3>
-            <p className="text-xs text-gray-400">
-              Логин, должность и формула расчета зарплаты
-            </p>
-          </div>
-        </div>
-
-        {/* Realtime Online Presence Counter & Status */}
-        <div className="p-3 mb-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-between text-xs shadow-xs">
-          <div className="flex items-center gap-2.5">
-            <span className="relative flex h-2.5 w-2.5">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
-            </span>
-            <div>
-              <div className="font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
-                <span>Онлайн: {onlineCount} {onlineCount === 1 ? 'человек' : onlineCount < 5 ? 'человека' : 'человек'}</span>
-              </div>
-              <div className="text-[10px] text-emerald-700 dark:text-emerald-400">
-                Подключены к вашей точке в реальном времени
-              </div>
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-200 overscroll-contain"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+        onTouchMove={(e) => e.stopPropagation()}
+        className="relative w-full max-w-md max-h-[92dvh] sm:max-h-[90dvh] flex flex-col bg-white dark:bg-neutral-900 rounded-t-3xl sm:rounded-3xl shadow-2xl border border-gray-100 dark:border-neutral-800 text-gray-900 dark:text-gray-100"
+      >
+        {/* Pinned Header */}
+        <div className="flex items-center justify-between gap-3 px-5 pt-5 pb-3.5 border-b border-gray-100 dark:border-neutral-800 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/50 flex items-center justify-center text-blue-600 dark:text-blue-400 shrink-0">
+              <Settings className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-lg font-bold font-sans truncate">
+                Настройки личного профиля
+              </h3>
+              <p className="text-xs text-gray-400 truncate">
+                Логин, должность и формула расчета зарплаты
+              </p>
             </div>
           </div>
-          {onlineUsers && onlineUsers.length > 0 && (
-            <div className="flex -space-x-1.5 overflow-hidden">
-              {onlineUsers.slice(0, 4).map((ou, i) => (
-                <div
-                  key={ou.user_id || i}
-                  title={`${ou.name || ou.username} (${ou.role})`}
-                  className="w-6 h-6 rounded-full bg-emerald-600 text-white font-extrabold text-[10px] flex items-center justify-center border-2 border-white dark:border-neutral-900 shadow-xs"
-                >
-                  {(ou.name || ou.username || '?')[0].toUpperCase()}
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Закрыть настройки"
+            className="p-1.5 rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-neutral-800 transition shrink-0 cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Full-content vertically scrollable body */}
+        <div
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch] px-5 pt-4 pb-[calc(env(safe-area-inset-bottom,16px)+28px)]"
+        >
+          {/* Realtime Online Presence Counter & Status */}
+          <div className="p-3 mb-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-between text-xs shadow-xs">
+            <div className="flex items-center gap-2.5">
+              <span className="relative flex h-2.5 w-2.5">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+              </span>
+              <div>
+                <div className="font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
+                  <span>Онлайн: {onlineCount} {onlineCount === 1 ? 'человек' : onlineCount < 5 ? 'человека' : 'человек'}</span>
                 </div>
-              ))}
+                <div className="text-[10px] text-emerald-700 dark:text-emerald-400">
+                  Подключены к вашей точке в реальном времени
+                </div>
+              </div>
+            </div>
+            {onlineUsers && onlineUsers.length > 0 && (
+              <div className="flex -space-x-1.5 overflow-hidden">
+                {onlineUsers.slice(0, 4).map((ou, i) => (
+                  <div
+                    key={ou.user_id || i}
+                    title={`${ou.name || ou.username} (${ou.role})`}
+                    className="w-6 h-6 rounded-full bg-emerald-600 text-white font-extrabold text-[10px] flex items-center justify-center border-2 border-white dark:border-neutral-900 shadow-xs"
+                  >
+                    {(ou.name || ou.username || '?')[0].toUpperCase()}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {onlineUsers && onlineUsers.length > 1 && (
+            <div className="mb-4 px-3 py-2 rounded-xl bg-gray-50 dark:bg-neutral-800/60 border border-gray-100 dark:border-neutral-800 text-[11px] text-gray-600 dark:text-gray-300 flex items-center gap-1.5">
+              <span className="font-semibold text-gray-500 dark:text-gray-400">В сети:</span>
+              <span className="font-medium text-gray-800 dark:text-gray-200 truncate">
+                {onlineUsers.map((u) => u.name || u.username).join(', ')}
+              </span>
             </div>
           )}
-        </div>
 
-        {onlineUsers && onlineUsers.length > 1 && (
-          <div className="mb-4 px-3 py-2 rounded-xl bg-gray-50 dark:bg-neutral-800/60 border border-gray-100 dark:border-neutral-800 text-[11px] text-gray-600 dark:text-gray-300 flex items-center gap-1.5">
-            <span className="font-semibold text-gray-500 dark:text-gray-400">В сети:</span>
-            <span className="font-medium text-gray-800 dark:text-gray-200 truncate">
-              {onlineUsers.map((u) => u.name || u.username).join(', ')}
-            </span>
-          </div>
-        )}
+          {error && (
+            <div className="mb-4 p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-300 text-xs text-center font-medium leading-relaxed">
+              {error}
+            </div>
+          )}
 
-        {error && (
-          <div className="mb-4 p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-300 text-xs text-center font-medium leading-relaxed">
-            {error}
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} className="space-y-4">
           {/* Personal Login / Username */}
           <div>
             <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center gap-1">
@@ -430,17 +460,18 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
             </div>
           </div>
 
-          <div className="pt-2">
+          <div className="pt-2 pb-2">
             <button
               type="submit"
               disabled={isSaving}
-              className="w-full py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-blue-500/25 transition cursor-pointer"
+              className="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-blue-500/25 transition cursor-pointer"
             >
               <Check className="w-4 h-4" />
               <span>{isSaving ? 'Сохранение...' : 'Применить настройки'}</span>
             </button>
           </div>
-        </form>
+          </form>
+        </div>
       </div>
     </div>
   );

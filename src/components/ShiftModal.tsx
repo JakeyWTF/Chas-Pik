@@ -1,15 +1,19 @@
 import React, { useState, useEffect } from 'react';
 import { X, ChevronDown, ChevronUp, Plus, Minus, DollarSign, Repeat, Trash2, CheckCircle2, Percent, Sparkles, Building2 } from 'lucide-react';
-import { Shift, RateType, User } from '../types';
+import { Shift, RateType, User, LinkedPointAccount, PlannedShift } from '../types';
 import { triggerHaptic } from '../lib/telegram';
 import confetti from 'canvas-confetti';
 import { calculateShiftBreakdown } from '../services/supabaseService';
+import { getPointColorTheme } from '../lib/pointColors';
 
 interface ShiftModalProps {
   isOpen: boolean;
   dateStr: string; // YYYY-MM-DD
   existingShift?: Shift;
+  prefillFromPlan?: PlannedShift;
   currentUser: User | null;
+  linkedAccounts?: LinkedPointAccount[];
+  defaultPointCode?: string;
   onClose: () => void;
   onSave: (shiftData: any) => Promise<void>;
   onDelete: (shiftId: string) => Promise<void>;
@@ -25,32 +29,48 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
   isOpen,
   dateStr,
   existingShift,
+  prefillFromPlan,
   currentUser,
+  linkedAccounts = [],
+  defaultPointCode,
   onClose,
   onSave,
   onDelete,
   onSwapAction,
 }) => {
+  const initialPointCode =
+    existingShift?.workplace_code ||
+    existingShift?.workplace_id ||
+    prefillFromPlan?.workplace_code ||
+    prefillFromPlan?.workplace_id ||
+    defaultPointCode ||
+    currentUser?.workplace_code ||
+    '';
+
+  const [selectedPointCode, setSelectedPointCode] = useState<string>(initialPointCode);
+  const selectedAccount = linkedAccounts.find((a) => a.workplace.code === selectedPointCode);
+  const effectiveUser = selectedAccount?.user || currentUser;
+
   const [isDayOff, setIsDayOff] = useState(existingShift?.is_day_off === 1 || false);
-  const [startTime, setStartTime] = useState(existingShift?.start_time || '12:00');
-  const [endTime, setEndTime] = useState(existingShift?.end_time || '00:00');
+  const [startTime, setStartTime] = useState(existingShift?.start_time || prefillFromPlan?.start_time || '12:00');
+  const [endTime, setEndTime] = useState(existingShift?.end_time || prefillFromPlan?.end_time || '00:00');
   const [rateType, setRateType] = useState<RateType>(
-    existingShift?.rate_type || currentUser?.default_rate_type || 'hourly'
+    existingShift?.rate_type || prefillFromPlan?.rate_type || prefillFromPlan?.default_rate_type || effectiveUser?.default_rate_type || 'hourly'
   );
   const [hourlyRate, setHourlyRate] = useState<number>(
-    existingShift?.hourly_rate ?? currentUser?.hourly_rate ?? 350
+    existingShift?.hourly_rate ?? prefillFromPlan?.hourly_rate ?? effectiveUser?.hourly_rate ?? 350
   );
   const [shiftFlatRate, setShiftFlatRate] = useState<number>(
-    existingShift?.shift_flat_rate ?? currentUser?.shift_flat_rate ?? 3000
+    existingShift?.shift_flat_rate ?? prefillFromPlan?.shift_flat_rate ?? effectiveUser?.shift_flat_rate ?? 3000
   );
   const [salesPercent, setSalesPercent] = useState<number>(
-    existingShift?.sales_percent ?? currentUser?.sales_percent ?? 3
+    existingShift?.sales_percent ?? prefillFromPlan?.sales_percent ?? effectiveUser?.sales_percent ?? 3
   );
-  const [personalSales, setPersonalSales] = useState<number>(existingShift?.personal_sales || 0);
+  const [personalSales, setPersonalSales] = useState<number>(existingShift?.personal_sales || prefillFromPlan?.planned_personal_sales || 0);
   const [sharedSalesPercent, setSharedSalesPercent] = useState<number>(
-    existingShift?.shared_sales_percent ?? currentUser?.shared_sales_percent ?? 0
+    existingShift?.shared_sales_percent ?? prefillFromPlan?.shared_sales_percent ?? effectiveUser?.shared_sales_percent ?? 0
   );
-  const [sharedSales, setSharedSales] = useState<number>(existingShift?.shared_sales || 0);
+  const [sharedSales, setSharedSales] = useState<number>(existingShift?.shared_sales || prefillFromPlan?.planned_shared_sales || 0);
   const [tips, setTips] = useState<number>(existingShift?.tips || 0);
   const [comment, setComment] = useState<string>(existingShift?.comment || '');
 
@@ -60,8 +80,21 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
   const [swapNote, setSwapNote] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
-  // Sync state whenever existingShift or date changes
+  // Sync state whenever existingShift, prefillFromPlan, defaultPointCode or date changes
   useEffect(() => {
+    const nextCode =
+      existingShift?.workplace_code ||
+      existingShift?.workplace_id ||
+      prefillFromPlan?.workplace_code ||
+      prefillFromPlan?.workplace_id ||
+      defaultPointCode ||
+      currentUser?.workplace_code ||
+      '';
+    setSelectedPointCode(nextCode);
+
+    const targetAccUser =
+      linkedAccounts.find((a) => a.workplace.code === nextCode)?.user || currentUser;
+
     if (existingShift) {
       setIsDayOff(existingShift.is_day_off === 1);
       setStartTime(existingShift.start_time || '12:00');
@@ -71,27 +104,42 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
       setShiftFlatRate(existingShift.shift_flat_rate ?? 3000);
       setSalesPercent(existingShift.sales_percent ?? 3);
       setPersonalSales(existingShift.personal_sales ?? 0);
-      setSharedSalesPercent(existingShift.shared_sales_percent ?? currentUser?.shared_sales_percent ?? 0);
+      setSharedSalesPercent(existingShift.shared_sales_percent ?? targetAccUser?.shared_sales_percent ?? 0);
       setSharedSales(existingShift.shared_sales ?? 0);
       setTips(existingShift.tips ?? 0);
       setComment(existingShift.comment ?? '');
       setSwapNote('');
     } else {
       setIsDayOff(false);
-      setStartTime('12:00');
-      setEndTime('00:00');
-      setRateType(currentUser?.default_rate_type || 'hourly');
-      setHourlyRate(currentUser?.hourly_rate ?? 350);
-      setShiftFlatRate(currentUser?.shift_flat_rate ?? 3000);
-      setSalesPercent(currentUser?.sales_percent ?? 3);
-      setPersonalSales(0);
-      setSharedSalesPercent(currentUser?.shared_sales_percent ?? 0);
-      setSharedSales(0);
+      setStartTime(prefillFromPlan?.start_time || '12:00');
+      setEndTime(prefillFromPlan?.end_time || '00:00');
+      setRateType(prefillFromPlan?.rate_type || prefillFromPlan?.default_rate_type || targetAccUser?.default_rate_type || 'hourly');
+      setHourlyRate(prefillFromPlan?.hourly_rate ?? targetAccUser?.hourly_rate ?? 350);
+      setShiftFlatRate(prefillFromPlan?.shift_flat_rate ?? targetAccUser?.shift_flat_rate ?? 3000);
+      setSalesPercent(prefillFromPlan?.sales_percent ?? targetAccUser?.sales_percent ?? 3);
+      setPersonalSales(prefillFromPlan?.planned_personal_sales ?? 0);
+      setSharedSalesPercent(prefillFromPlan?.shared_sales_percent ?? targetAccUser?.shared_sales_percent ?? 0);
+      setSharedSales(prefillFromPlan?.planned_shared_sales ?? 0);
       setTips(0);
       setComment('');
       setSwapNote('');
     }
-  }, [existingShift, dateStr, currentUser]);
+  }, [existingShift, prefillFromPlan, defaultPointCode, dateStr, currentUser, linkedAccounts]);
+
+  const handleSelectPointCode = (nextCode: string) => {
+    triggerHaptic('light');
+    setSelectedPointCode(nextCode);
+    if (!existingShift) {
+      const nextUser = linkedAccounts.find((a) => a.workplace.code === nextCode)?.user;
+      if (nextUser) {
+        setRateType(nextUser.default_rate_type || 'hourly');
+        setHourlyRate(nextUser.hourly_rate ?? 350);
+        setShiftFlatRate(nextUser.shift_flat_rate ?? 3000);
+        setSalesPercent(nextUser.sales_percent ?? 3);
+        setSharedSalesPercent(nextUser.shared_sales_percent ?? 0);
+      }
+    }
+  };
 
   // Format date: "26 октября"
   const [sY, sM, sD] = dateStr.split('-').map(Number);
@@ -143,6 +191,9 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
 
       await onSave({
         date: dateStr,
+        point_code: selectedPointCode || currentUser?.workplace_code,
+        target_user_id: effectiveUser?.id,
+        target_username: effectiveUser?.username || effectiveUser?.name,
         is_day_off: isDayOff ? 1 : 0,
         start_time: startTime,
         end_time: endTime,
@@ -189,10 +240,32 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
         <div className="flex items-center justify-between pb-3 border-b border-neutral-800">
           <div>
             <h3 className="text-xl font-extrabold text-white font-sans">
-              Редактирование смены
+              {existingShift ? 'Редактирование смены' : 'Новая фактическая смена'}
             </h3>
-            <div className="text-sm font-semibold text-emerald-400">
-              {dayNumber} {monthName}
+            <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+              <span className="text-sm font-semibold text-emerald-400">
+                {dayNumber} {monthName}
+              </span>
+              {selectedPointCode && (
+                <span
+                  className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                    getPointColorTheme(selectedPointCode, linkedAccounts).badgeDark
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      getPointColorTheme(selectedPointCode, linkedAccounts).dot
+                    }`}
+                  />
+                  <span>
+                    {selectedAccount?.workplace.name ||
+                      existingShift?.workplace_name ||
+                      currentUser?.workplace_name ||
+                      selectedPointCode}
+                  </span>
+                  <span className="font-mono opacity-80">({selectedPointCode})</span>
+                </span>
+              )}
             </div>
           </div>
 
@@ -206,6 +279,38 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {/* Multi-point selector when adding a new shift */}
+        {!existingShift && linkedAccounts.length > 1 && (
+          <div className="mt-3 p-3 rounded-2xl bg-neutral-800/70 border border-neutral-700/60 space-y-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-neutral-300">
+              <Building2 className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Точка (заведение) для смены:</span>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {linkedAccounts.map((acc) => {
+                const theme = getPointColorTheme(acc.workplace.code, linkedAccounts);
+                const isActive = acc.workplace.code === selectedPointCode;
+                return (
+                  <button
+                    key={`shift-modal-pt-${acc.workplace.code}-${acc.user.id}`}
+                    type="button"
+                    onClick={() => handleSelectPointCode(acc.workplace.code)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                      isActive
+                        ? `${theme.pillActive} shadow-sm`
+                        : 'bg-neutral-900/70 text-neutral-300 border-neutral-700 hover:border-neutral-500'
+                    }`}
+                  >
+                    <span className={`w-2 h-2 rounded-full ${isActive ? 'bg-white' : theme.dot}`} />
+                    <span>{acc.workplace.name || acc.workplace.code}</span>
+                    <span className="text-[10px] font-mono opacity-80">{acc.workplace.code}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Day off vs Worked toggle */}
         <div className="mt-4 flex bg-neutral-800 p-1 rounded-xl">

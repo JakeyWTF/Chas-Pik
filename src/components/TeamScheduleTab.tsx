@@ -2,12 +2,13 @@ import React, { useState, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import {
   ChevronLeft, ChevronRight, FileText, Repeat, Handshake, AlertTriangle,
-  Calendar, Plus, Clock, Sparkles, Wand2, RefreshCw, Trash2, UserCheck, CheckCircle2, X, Check, FileSpreadsheet
+  Calendar, Plus, Clock, Sparkles, Wand2, RefreshCw, Trash2, UserCheck, CheckCircle2, X, Check, FileSpreadsheet, Store, Copy
 } from 'lucide-react';
-import { PlannedShift, User, ScheduleMode, PlanStats, FixedPattern } from '../types';
+import { PlannedShift, User, ScheduleMode, PlanStats, FixedPattern, LinkedPointAccount } from '../types';
 import { triggerHaptic } from '../lib/telegram';
 import { PlannedShiftModal } from './PlannedShiftModal';
 import { normalizeRateType } from '../services/supabaseService';
+import { getPointColorTheme } from '../lib/pointColors';
 import confetti from 'canvas-confetti';
 
 interface TeamScheduleTabProps {
@@ -16,6 +17,10 @@ interface TeamScheduleTabProps {
   teamMembers: User[];
   planStats?: PlanStats;
   onlineCount?: number;
+  linkedAccounts?: LinkedPointAccount[];
+  onSwitchPoint?: (account: LinkedPointAccount) => void;
+  onAddPoint?: () => void;
+  isSuperadmin?: boolean;
   onTakeSwap: (shiftId: string) => Promise<void>;
   onRequestSwap: (shiftId: string, note?: string) => Promise<void>;
   onCancelSwap: (shiftId: string) => Promise<void>;
@@ -67,6 +72,10 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
   teamMembers,
   planStats,
   onlineCount = 1,
+  linkedAccounts = [],
+  onSwitchPoint,
+  onAddPoint,
+  isSuperadmin = false,
   onTakeSwap,
   onRequestSwap,
   onCancelSwap,
@@ -189,6 +198,25 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
       setScheduleMode(currentUser.schedule_mode);
     }
   }, [currentUser?.schedule_mode]);
+
+  // Sync pattern generator user & close day drawer when switching active point
+  useEffect(() => {
+    setSelectedMonthDate(null);
+    if (currentUser?.id) {
+      setPatternUserId(currentUser.id);
+    } else if (teamMembers[0]?.id) {
+      setPatternUserId(teamMembers[0].id);
+    }
+  }, [currentUser?.id, currentUser?.workplace_code]);
+
+  useEffect(() => {
+    if (
+      teamMembers.length > 0 &&
+      !teamMembers.some((m) => m.id === patternUserId)
+    ) {
+      setPatternUserId(currentUser?.id || teamMembers[0].id);
+    }
+  }, [teamMembers, patternUserId, currentUser?.id]);
 
   // Compute Monday of the week for Week View
   const getMonday = (d: Date) => {
@@ -682,7 +710,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
     <div className="px-4 py-3 pb-24 space-y-4">
       {/* Header */}
       <div className="space-y-2.5">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <h2 className="text-lg font-extrabold text-gray-900 dark:text-white font-sans flex items-center gap-1.5">
               <span>👥 Команда и график</span>
@@ -692,10 +720,35 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
             </span>
           </div>
 
-          {currentUser?.workplace_name && (
-            <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-gray-100 dark:bg-neutral-800 text-gray-600 dark:text-gray-300">
-              {currentUser.workplace_name}
-            </span>
+          {currentUser?.workplace_code && (
+            <div className="flex items-center gap-1.5">
+              {!isSuperadmin && linkedAccounts.length > 1 && onSwitchPoint ? (
+                <select
+                  value={currentUser.workplace_code}
+                  onChange={(e) => {
+                    const target = linkedAccounts.find((a) => a.workplace.code === e.target.value);
+                    if (target) {
+                      triggerHaptic('light');
+                      onSwitchPoint(target);
+                    }
+                  }}
+                  aria-label="Выбор точки для графика команды"
+                  className="text-xs font-bold px-2.5 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-200 border border-teal-200 dark:border-teal-800 cursor-pointer"
+                >
+                  {linkedAccounts.map((acc) => (
+                    <option key={`sel-${acc.workplace.code}-${acc.user.id}`} value={acc.workplace.code}>
+                      {acc.workplace.name || acc.workplace.code} ({acc.workplace.code})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                currentUser?.workplace_name && (
+                  <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-gray-100 dark:bg-neutral-800 text-gray-600 dark:text-gray-300">
+                    {currentUser.workplace_name}
+                  </span>
+                )
+              )}
+            </div>
           )}
         </div>
 
@@ -755,28 +808,83 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
         </button>
       </div>
 
-      {/* Workplace Invite Code Banner */}
+      {/* Active Point Selector + Workplace Invite Code Banner */}
       {currentUser?.workplace_code && (
-        <div className="p-3 rounded-2xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800/50 flex items-center justify-between text-xs">
-          <div>
-            <div className="font-bold text-teal-900 dark:text-teal-200">
-              {currentUser.workplace_name || 'Ваша точка'}
+        <div className="p-3 rounded-2xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800/50 space-y-2.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="font-bold text-teal-900 dark:text-teal-200 flex items-center gap-1.5">
+                <Store className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 flex-shrink-0" />
+                <span className="truncate">{currentUser.workplace_name || 'Ваша точка'}</span>
+              </div>
+              <div className="text-[11px] text-teal-700 dark:text-teal-300 mt-0.5">
+                Код для коллег: <b className="font-mono">{currentUser.workplace_code}</b>
+              </div>
             </div>
-            <div className="text-[11px] text-teal-700 dark:text-teal-300 mt-0.5">
-              Код для коллег: <b className="font-mono">{currentUser.workplace_code}</b>
+
+            <div className="flex items-center gap-1.5 flex-shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  navigator.clipboard.writeText(
+                    `Подключайся к нашей точке в ЧасПик!\nКод точки: ${currentUser.workplace_code}`
+                  );
+                }}
+                className="px-2.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-semibold text-[11px] transition shadow-xs cursor-pointer inline-flex items-center gap-1"
+              >
+                <Copy className="w-3 h-3" />
+                <span>Скопировать код</span>
+              </button>
             </div>
           </div>
-          <button
-            onClick={() => {
-              triggerHaptic('light');
-              navigator.clipboard.writeText(
-                `Подключайся к нашей точке в ЧасПик!\nКод точки: ${currentUser.workplace_code}`
-              );
-            }}
-            className="px-2.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-semibold text-[11px] transition shadow-xs cursor-pointer"
-          >
-            Скопировать код
-          </button>
+
+          {/* Multi-point quick switch chips */}
+          {!isSuperadmin && (linkedAccounts.length > 1 || onAddPoint) && (
+            <div className="pt-2 border-t border-teal-200/70 dark:border-teal-800/50 flex items-center gap-1.5 flex-wrap">
+              {linkedAccounts.map((acc) => {
+                const isActive = acc.workplace.code === currentUser.workplace_code;
+                const theme = getPointColorTheme(acc.workplace.code, linkedAccounts);
+                return (
+                  <button
+                    key={`team-pt-${acc.workplace.code}-${acc.user.id}`}
+                    type="button"
+                    onClick={() => {
+                      if (!isActive && onSwitchPoint) {
+                        triggerHaptic('light');
+                        onSwitchPoint(acc);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-bold border transition cursor-pointer ${
+                      isActive
+                        ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
+                        : 'bg-white/80 dark:bg-neutral-900/70 text-teal-900 dark:text-teal-200 border-teal-200 dark:border-teal-800 hover:bg-white'
+                    }`}
+                  >
+                    <span className={`w-2 h-2 rounded-full ${isActive ? 'bg-white' : theme.dot}`} />
+                    <span className="truncate max-w-[110px]">{acc.workplace.name || acc.workplace.code}</span>
+                    <span className={`text-[9px] font-mono ${isActive ? 'text-teal-100' : 'text-teal-600/80 dark:text-teal-400'}`}>
+                      {acc.workplace.code}
+                    </span>
+                  </button>
+                );
+              })}
+
+              {onAddPoint && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    onAddPoint();
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-xl text-[11px] font-bold border border-dashed border-teal-400 dark:border-teal-700 text-teal-700 dark:text-teal-300 hover:bg-teal-100/60 dark:hover:bg-teal-900/40 transition cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Точка</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
