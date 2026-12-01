@@ -15,8 +15,8 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-react';
-import { User } from '../types';
-import { triggerHaptic } from '../lib/telegram';
+import { User, LinkedPointAccount } from '../types';
+import { triggerHaptic, getTelegramUser, getTelegramFullName, TelegramWebAppUser } from '../lib/telegram';
 import { BrandLogo } from './BrandLogo';
 import confetti from 'canvas-confetti';
 import {
@@ -24,6 +24,9 @@ import {
   joinPointInSupabase,
   profileLoginInSupabase,
   fetchTeamMembersFromSupabase,
+  fetchUserAccountsByTelegramId,
+  linkTelegramToExistingAccountInSupabase,
+  fetchLinkedAccountsForUser,
   DUPLICATE_USERNAME_MESSAGE,
   isDuplicateUsernameError,
   validatePasswordStrength,
@@ -32,11 +35,27 @@ import {
 interface StartScreenProps {
   tgId: string;
   onSuccess: (workplace: any, user: User) => void;
+  onAccountsResolved?: (accounts: LinkedPointAccount[], selected: LinkedPointAccount) => void;
   onSuperadminLogin?: () => void;
+  initialForm?: 'none' | 'create' | 'join' | 'login';
+  onCancel?: () => void;
 }
 
-export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSuperadminLogin }) => {
-  const [activeForm, setActiveForm] = useState<'none' | 'create' | 'join' | 'login'>('none');
+const TelegramIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+    <path d="M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z" />
+  </svg>
+);
+
+export const StartScreen: React.FC<StartScreenProps> = ({
+  tgId,
+  onSuccess,
+  onAccountsResolved,
+  onSuperadminLogin,
+  initialForm = 'none',
+  onCancel,
+}) => {
+  const [activeForm, setActiveForm] = useState<'none' | 'create' | 'join' | 'login'>(initialForm);
 
   // Sub-mode for login: 'direct' (by login + password) or 'point_team' (by point code + select user from Supabase)
   const [loginMode, setLoginMode] = useState<'direct' | 'point_team'>('direct');
@@ -77,6 +96,22 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
   // Success modal for created point
   const [createdPoint, setCreatedPoint] = useState<{ code: string; name: string; pin: string } | null>(null);
   const [pendingUser, setPendingUser] = useState<User | null>(null);
+  const [pendingAccounts, setPendingAccounts] = useState<LinkedPointAccount[] | null>(null);
+
+  // Telegram WebApp authorization & binding states
+  const [telegramUnlinkedUser, setTelegramUnlinkedUser] = useState<TelegramWebAppUser | null>(null);
+  const [tgBindMode, setTgBindMode] = useState<'choice' | 'link_existing'>('choice');
+  const [bindUsername, setBindUsername] = useState('');
+  const [bindPassword, setBindPassword] = useState('');
+  const [showBindPassword, setShowBindPassword] = useState(false);
+
+  // Multi-point selection state when Telegram or login matches >1 point
+  const [multiPointChoices, setMultiPointChoices] = useState<LinkedPointAccount[] | null>(null);
+
+  // Explicit Telegram auto-fill & bind states on Create / Join screens
+  const [createTgLink, setCreateTgLink] = useState<{ telegram_id: string; tg_username?: string; tg_name?: string } | null>(null);
+  const [joinTgLink, setJoinTgLink] = useState<{ telegram_id: string; tg_username?: string; tg_name?: string } | null>(null);
+  const [tgNotice, setTgNotice] = useState('');
 
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
@@ -95,6 +130,183 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
   const validateLatinUsername = (val: string): boolean => {
     const latinRegex = /^[a-zA-Z0-9_@.-]+$/;
     return latinRegex.test(val);
+  };
+
+  // Unified completion handler storing active user/point and resolving linked accounts
+  const finishAuth = (accounts: LinkedPointAccount[], selected: LinkedPointAccount) => {
+    try {
+      sessionStorage.removeItem('chaspik_manual_logout');
+      localStorage.setItem('chaspik_active_user_id', selected.user.id);
+      if (selected.workplace?.id) {
+        localStorage.setItem('point_id', String(selected.workplace.id));
+      }
+      localStorage.setItem(
+        'chaspik_tg_id',
+        selected.user.telegram_id || selected.user.username || selected.user.tg_id
+      );
+    } catch (e) {
+      console.warn('Auth storage warning:', e);
+    }
+
+    if (onAccountsResolved) {
+      onAccountsResolved(accounts, selected);
+    } else {
+      onSuccess(selected.workplace, selected.user);
+    }
+  };
+
+  // Fill Create/Join fields from Telegram WebApp & prepare Telegram binding
+  const handleFillTelegramForCreate = () => {
+    setError('');
+    setTgNotice('');
+    const tg = getTelegramUser();
+    if (!tg?.id) {
+      setError('Данные Telegram не обнаружены. Откройте мини-приложение внутри Telegram.');
+      triggerHaptic('error');
+      return;
+    }
+
+    triggerHaptic('success');
+    const fullName = getTelegramFullName(tg);
+    if (fullName) {
+      setCreateUserName(fullName);
+    }
+    if (!createUsername.trim() && tg.username && validateLatinUsername(tg.username)) {
+      setCreateUsername(tg.username);
+    }
+    setCreateTgLink({
+      telegram_id: String(tg.id),
+      tg_username: tg.username,
+      tg_name: fullName,
+    });
+    setTgNotice(`Telegram привязан: ${fullName || '@' + tg.username || tg.id} (ID ${tg.id})`);
+  };
+
+  const handleFillTelegramForJoin = () => {
+    setError('');
+    setTgNotice('');
+    const tg = getTelegramUser();
+    if (!tg?.id) {
+      setError('Данные Telegram не обнаружены. Откройте мини-приложение внутри Telegram.');
+      triggerHaptic('error');
+      return;
+    }
+
+    triggerHaptic('success');
+    const fullName = getTelegramFullName(tg);
+    if (fullName) {
+      setJoinUserName(fullName);
+    }
+    if (!joinUsername.trim() && tg.username && validateLatinUsername(tg.username)) {
+      setJoinUsername(tg.username);
+    }
+    setJoinTgLink({
+      telegram_id: String(tg.id),
+      tg_username: tg.username,
+      tg_name: fullName,
+    });
+    setTgNotice(`Telegram привязан: ${fullName || '@' + tg.username || tg.id} (ID ${tg.id})`);
+  };
+
+  // Sign in via Telegram WebApp (reads id/name/username, searches Supabase by telegram_id)
+  const handleTelegramLogin = async () => {
+    setError('');
+    setTgNotice('');
+    setMultiPointChoices(null);
+    setTelegramUnlinkedUser(null);
+
+    const tg = getTelegramUser();
+    if (!tg?.id) {
+      setError('Не удалось получить данные Telegram. Откройте приложение в Telegram или войдите по логину и паролю.');
+      triggerHaptic('error');
+      return;
+    }
+
+    setIsLoading(true);
+    triggerHaptic('medium');
+
+    try {
+      const accounts = await fetchUserAccountsByTelegramId(String(tg.id));
+      if (accounts.length === 1) {
+        triggerHaptic('success');
+        finishAuth(accounts, accounts[0]);
+      } else if (accounts.length > 1) {
+        triggerHaptic('success');
+        setMultiPointChoices(accounts);
+      } else {
+        triggerHaptic('light');
+        setTelegramUnlinkedUser(tg);
+        setTgBindMode('choice');
+        setBindUsername(tg.username && validateLatinUsername(tg.username) ? tg.username : '');
+        setBindPassword('');
+      }
+    } catch (err: any) {
+      setError(err.message || 'Ошибка авторизации через Telegram');
+      triggerHaptic('error');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // Link Telegram account to an existing login + password profile
+  const handleLinkTelegramToExisting = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!telegramUnlinkedUser) return;
+    setError('');
+    setIsLoading(true);
+    triggerHaptic('medium');
+
+    try {
+      const accounts = await linkTelegramToExistingAccountInSupabase({
+        username: bindUsername.trim(),
+        password: bindPassword.trim(),
+        tgUser: telegramUnlinkedUser,
+      });
+
+      triggerHaptic('success');
+      if (accounts.length === 1) {
+        finishAuth(accounts, accounts[0]);
+      } else if (accounts.length > 1) {
+        setTelegramUnlinkedUser(null);
+        setMultiPointChoices(accounts);
+      }
+    } catch (err: any) {
+      setError(err.message || 'Не удалось привязать Telegram к профилю');
+      triggerHaptic('error');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // Switch from unlinked Telegram state directly to Join or Create with auto-filled TG fields
+  const handleStartNewAccountFromTelegram = (target: 'join' | 'create') => {
+    if (!telegramUnlinkedUser) return;
+    triggerHaptic('light');
+    const fullName = getTelegramFullName(telegramUnlinkedUser);
+    const validLogin =
+      telegramUnlinkedUser.username && validateLatinUsername(telegramUnlinkedUser.username)
+        ? telegramUnlinkedUser.username
+        : '';
+    const linkInfo = {
+      telegram_id: String(telegramUnlinkedUser.id),
+      tg_username: telegramUnlinkedUser.username,
+      tg_name: fullName,
+    };
+
+    if (target === 'join') {
+      if (fullName && !joinUserName.trim()) setJoinUserName(fullName);
+      if (validLogin && !joinUsername.trim()) setJoinUsername(validLogin);
+      setJoinTgLink(linkInfo);
+    } else {
+      if (fullName && !createUserName.trim()) setCreateUserName(fullName);
+      if (validLogin && !createUsername.trim()) setCreateUsername(validLogin);
+      setCreateTgLink(linkInfo);
+    }
+
+    setTgNotice(`Telegram будет привязан: ${fullName || '@' + telegramUnlinkedUser.username || telegramUnlinkedUser.id}`);
+    setTelegramUnlinkedUser(null);
+    setError('');
+    setActiveForm(target);
   };
 
   // Handle creating a new point directly in Supabase
@@ -131,7 +343,10 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
         password: createPassword.trim(),
         role_title: createRoleTitle.trim() || 'Сотрудник',
         hourly_rate: Number(createHourlyRate) || 350,
-        tg_id: tgId || trimmedUsername,
+        tg_id: createTgLink?.telegram_id || tgId || trimmedUsername,
+        telegram_id: createTgLink?.telegram_id,
+        tg_username: createTgLink?.tg_username,
+        tg_name: createTgLink?.tg_name,
       });
 
       confetti({
@@ -140,7 +355,20 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
         origin: { y: 0.6 },
       });
 
-      localStorage.setItem('chaspik_tg_id', user.username || user.tg_id);
+      sessionStorage.removeItem('chaspik_manual_logout');
+      localStorage.setItem('chaspik_active_user_id', user.id);
+      localStorage.setItem('chaspik_tg_id', user.telegram_id || user.username || user.tg_id);
+
+      const currentAccount: LinkedPointAccount = { user, workplace };
+      let allAccounts = [currentAccount];
+      try {
+        const fetched = await fetchLinkedAccountsForUser(user);
+        if (fetched.length > 0) {
+          allAccounts = fetched;
+        }
+      } catch {
+        // Fallback to single current account
+      }
 
       setCreatedPoint({
         code: workplace.code,
@@ -148,6 +376,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
         pin: createPinCode.trim(),
       });
       setPendingUser(user);
+      setPendingAccounts(allAccounts);
     } catch (err: any) {
       if (isDuplicateUsernameError(err)) {
         setError(DUPLICATE_USERNAME_MESSAGE);
@@ -199,17 +428,24 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
         user_name: joinUserName.trim() || cleanUsername,
         role_title: joinRoleTitle.trim() || 'Сотрудник',
         hourly_rate: Number(joinHourlyRate) || 350,
-        tg_id: tgId || cleanUsername,
+        tg_id: joinTgLink?.telegram_id || tgId || cleanUsername,
+        telegram_id: joinTgLink?.telegram_id,
+        tg_username: joinTgLink?.tg_username,
+        tg_name: joinTgLink?.tg_name,
       });
 
       triggerHaptic('success');
-      // Save point_id to localStorage as required for second devices
-      if (workplace?.id) {
-        localStorage.setItem('point_id', String(workplace.id));
+      const currentAccount: LinkedPointAccount = { user, workplace };
+      let allAccounts = [currentAccount];
+      try {
+        const fetched = await fetchLinkedAccountsForUser(user);
+        if (fetched.length > 0) {
+          allAccounts = fetched;
+        }
+      } catch {
+        // Fallback to single account
       }
-      localStorage.setItem('chaspik_tg_id', user.username || user.tg_id);
-      localStorage.setItem('chaspik_user', JSON.stringify(user));
-      onSuccess(workplace, user);
+      finishAuth(allAccounts, currentAccount);
     } catch (err: any) {
       if (isDuplicateUsernameError(err)) {
         setError(DUPLICATE_USERNAME_MESSAGE);
@@ -233,6 +469,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
     // 1. Superadmin mode check (admin / Start-153)
     if (cleanUser.toLowerCase() === 'admin' && cleanPass === 'Start-153') {
       triggerHaptic('success');
+      sessionStorage.removeItem('chaspik_manual_logout');
       localStorage.setItem('chaspik_is_superadmin', 'true');
       localStorage.setItem('chaspik_tg_id', 'superadmin');
       if (onSuperadminLogin) {
@@ -266,13 +503,14 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
     triggerHaptic('medium');
 
     try {
-      const { user, workplace } = await profileLoginInSupabase(
+      const { user, workplace, allAccounts } = await profileLoginInSupabase(
         cleanUser,
         cleanPass
       );
 
       triggerHaptic('success');
       if (user.is_superadmin) {
+        sessionStorage.removeItem('chaspik_manual_logout');
         localStorage.setItem('chaspik_is_superadmin', 'true');
         if (onSuperadminLogin) {
           onSuperadminLogin();
@@ -280,11 +518,14 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
         }
       }
 
-      if (workplace?.id) {
-        localStorage.setItem('point_id', String(workplace.id));
+      const resolvedAccounts =
+        allAccounts && allAccounts.length > 0 ? allAccounts : [{ user, workplace }];
+
+      if (resolvedAccounts.length > 1) {
+        setMultiPointChoices(resolvedAccounts);
+      } else {
+        finishAuth(resolvedAccounts, resolvedAccounts[0]);
       }
-      localStorage.setItem('chaspik_tg_id', user.username || user.tg_id);
-      onSuccess(workplace, user);
     } catch (err: any) {
       setError(err.message || 'Ошибка входа в профиль');
       triggerHaptic('error');
@@ -336,17 +577,16 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
     triggerHaptic('medium');
 
     try {
-      const { user, workplace } = await profileLoginInSupabase(
+      const { user, workplace, allAccounts } = await profileLoginInSupabase(
         selectedEmployee.username || selectedEmployee.tg_id,
         employeePassword.trim()
       );
 
       triggerHaptic('success');
-      if (workplace?.id) {
-        localStorage.setItem('point_id', String(workplace.id));
-      }
-      localStorage.setItem('chaspik_tg_id', user.username || user.tg_id);
-      onSuccess(workplace, user);
+      const currentAccount: LinkedPointAccount = { user, workplace };
+      const accounts =
+        allAccounts && allAccounts.length > 0 ? allAccounts : [currentAccount];
+      finishAuth(accounts, currentAccount);
     } catch (err: any) {
       setError(err.message || 'Неверный пароль');
       triggerHaptic('error');
@@ -417,7 +657,15 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
               type="button"
               onClick={() => {
                 triggerHaptic('medium');
-                onSuccess(createdPoint, pendingUser);
+                const selected: LinkedPointAccount = {
+                  user: pendingUser,
+                  workplace: {
+                    id: pendingUser.workplace_id || createdPoint.code,
+                    code: createdPoint.code,
+                    name: createdPoint.name,
+                  },
+                };
+                finishAuth(pendingAccounts && pendingAccounts.length > 0 ? pendingAccounts : [selected], selected);
               }}
               className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm shadow-lg shadow-emerald-500/25 transition flex items-center justify-center gap-1.5 cursor-pointer"
             >
@@ -428,6 +676,21 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
         ) : activeForm === 'none' ? (
           /* Main 3-Action Choice Screen */
           <div key="actions-choice-view" className="space-y-3 pt-2">
+            {onCancel && (
+              <div className="flex items-center justify-between pb-2 mb-1 border-b border-gray-100 dark:border-neutral-800">
+                <span className="text-xs font-bold text-gray-500 dark:text-gray-400">
+                  Добавить еще одну точку
+                </span>
+                <button
+                  type="button"
+                  onClick={onCancel}
+                  className="text-xs font-semibold text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 flex items-center gap-1 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Закрыть</span>
+                </button>
+              </div>
+            )}
             {/* Action 1: Create New Point */}
             <button
               onClick={() => {
@@ -518,6 +781,8 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
                 onClick={() => {
                   setActiveForm('none');
                   setSelectedEmployee(null);
+                  setMultiPointChoices(null);
+                  setTelegramUnlinkedUser(null);
                   setError('');
                 }}
                 className="text-xs font-semibold text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 cursor-pointer"
@@ -526,49 +791,255 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
               </button>
             </div>
 
-            {/* Sub-mode selector tabs */}
-            <div className="grid grid-cols-2 gap-1.5 p-1 bg-gray-100 dark:bg-neutral-800 rounded-xl mb-4 text-xs font-bold">
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic('light');
-                  setLoginMode('direct');
-                  setError('');
-                  setSelectedEmployee(null);
-                }}
-                className={`py-2 px-2.5 rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                  loginMode === 'direct'
-                    ? 'bg-white dark:bg-neutral-900 text-blue-600 dark:text-blue-400 shadow-sm'
-                    : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'
-                }`}
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                <span>По логину и паролю</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic('light');
-                  setLoginMode('point_team');
-                  setError('');
-                  setSelectedEmployee(null);
-                }}
-                className={`py-2 px-2.5 rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                  loginMode === 'point_team'
-                    ? 'bg-white dark:bg-neutral-900 text-teal-600 dark:text-teal-400 shadow-sm'
-                    : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'
-                }`}
-              >
-                <Building2 className="w-3.5 h-3.5" />
-                <span>Сотрудники точки</span>
-              </button>
-            </div>
-
             {error && (
               <div className="mb-3 p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/50 text-rose-600 dark:text-rose-300 text-xs text-center font-medium">
                 {error}
               </div>
             )}
+
+            {multiPointChoices ? (
+              /* Multi-point picker when Telegram ID or login is linked to 2+ points */
+              <div className="space-y-3 animate-in fade-in duration-200">
+                <div className="p-3 rounded-2xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/60">
+                  <div className="text-xs font-extrabold text-sky-900 dark:text-sky-200">
+                    Найдено несколько точек ({multiPointChoices.length})
+                  </div>
+                  <div className="text-[11px] text-sky-700 dark:text-sky-300 mt-0.5">
+                    Выберите заведение для входа. Вы сможете переключаться между ними в шапке приложения.
+                  </div>
+                </div>
+
+                <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                  {multiPointChoices.map((acc) => (
+                    <button
+                      type="button"
+                      key={`${acc.workplace.code}-${acc.user.id}`}
+                      onClick={() => {
+                        triggerHaptic('medium');
+                        finishAuth(multiPointChoices, acc);
+                      }}
+                      className="w-full p-3 rounded-2xl bg-gray-50 dark:bg-neutral-800/80 border border-gray-200 dark:border-neutral-700 hover:border-sky-500 flex items-center justify-between text-left transition cursor-pointer group"
+                    >
+                      <div>
+                        <div className="text-sm font-extrabold text-gray-900 dark:text-white flex items-center gap-1.5">
+                          <Building2 className="w-4 h-4 text-sky-600" />
+                          <span>{acc.workplace.name}</span>
+                        </div>
+                        <div className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 flex items-center gap-2">
+                          <span className="font-mono font-bold text-teal-600 dark:text-teal-400">{acc.workplace.code}</span>
+                          <span>•</span>
+                          <span>{acc.user.name} ({acc.user.role_title})</span>
+                        </div>
+                      </div>
+                      <ArrowRight className="w-4 h-4 text-gray-400 group-hover:text-sky-500 group-hover:translate-x-0.5 transition" />
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMultiPointChoices(null);
+                    setError('');
+                  }}
+                  className="w-full py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 text-xs font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-neutral-800 transition cursor-pointer"
+                >
+                  Вернуться ко входу
+                </button>
+              </div>
+            ) : telegramUnlinkedUser ? (
+              /* Telegram ID is not yet linked to any profile -> link existing OR create new */
+              <div className="space-y-3 animate-in fade-in duration-200">
+                <div className="p-3.5 rounded-2xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/60">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-sky-500 text-white flex items-center justify-center shadow-sm">
+                      <TelegramIcon className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-extrabold text-gray-900 dark:text-white">
+                        {getTelegramFullName(telegramUnlinkedUser) || 'Пользователь Telegram'}
+                      </div>
+                      <div className="text-[10px] font-mono text-sky-700 dark:text-sky-300">
+                        {telegramUnlinkedUser.username ? `@${telegramUnlinkedUser.username} • ` : ''}
+                        ID: {telegramUnlinkedUser.id}
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-sky-800 dark:text-sky-200 mt-2 leading-relaxed">
+                    Этот Telegram ещё не привязан к профилю. Привяжите его к существующему аккаунту или создайте новый.
+                  </p>
+                </div>
+
+                {tgBindMode === 'choice' ? (
+                  <div className="space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setTgBindMode('link_existing');
+                        setError('');
+                      }}
+                      className="w-full py-3 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md shadow-blue-500/20 flex items-center justify-center gap-2 transition cursor-pointer"
+                    >
+                      <KeyRound className="w-4 h-4" />
+                      <span>Привязать к существующему аккаунту</span>
+                    </button>
+
+                    <div className="p-3 rounded-2xl bg-gray-50 dark:bg-neutral-800/70 border border-gray-200 dark:border-neutral-700 space-y-2">
+                      <div className="text-[11px] font-bold text-gray-600 dark:text-gray-300 text-center">
+                        Или создать новый аккаунт с привязкой Telegram:
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleStartNewAccountFromTelegram('join')}
+                          className="py-2.5 px-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-[11px] flex items-center justify-center gap-1 transition cursor-pointer"
+                        >
+                          <LogIn className="w-3.5 h-3.5" />
+                          <span>По коду точки</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleStartNewAccountFromTelegram('create')}
+                          className="py-2.5 px-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-[11px] flex items-center justify-center gap-1 transition cursor-pointer"
+                        >
+                          <PlusCircle className="w-3.5 h-3.5" />
+                          <span>Создать точку</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTelegramUnlinkedUser(null);
+                        setError('');
+                      }}
+                      className="w-full py-2 text-xs font-semibold text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 cursor-pointer"
+                    >
+                      Отмена
+                    </button>
+                  </div>
+                ) : (
+                  <form onSubmit={handleLinkTelegramToExisting} className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
+                        Существующий логин:
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="например: vlad_bar"
+                        value={bindUsername}
+                        onChange={(e) => setBindUsername(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm font-semibold font-mono focus:ring-2 focus:ring-blue-500 outline-none text-gray-900 dark:text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
+                        Пароль от профиля:
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showBindPassword ? 'text' : 'password'}
+                          required
+                          placeholder="••••••••"
+                          value={bindPassword}
+                          onChange={(e) => setBindPassword(e.target.value)}
+                          className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm focus:ring-2 focus:ring-blue-500 outline-none text-gray-900 dark:text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowBindPassword(!showBindPassword)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 p-0.5 cursor-pointer"
+                        >
+                          {showBindPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTgBindMode('choice');
+                          setError('');
+                        }}
+                        className="w-1/3 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 text-xs font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-neutral-800 transition cursor-pointer"
+                      >
+                        Назад
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={isLoading}
+                        className="w-2/3 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-white font-extrabold text-xs shadow-md shadow-sky-500/25 flex items-center justify-center gap-1.5 transition cursor-pointer"
+                      >
+                        <TelegramIcon className="w-4 h-4" />
+                        <span>{isLoading ? 'Привязка...' : 'Привязать и войти'}</span>
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            ) : (
+              <>
+                {/* Quick Telegram Login CTA */}
+                <button
+                  type="button"
+                  onClick={handleTelegramLogin}
+                  disabled={isLoading}
+                  className="w-full py-3 px-4 mb-3 rounded-2xl bg-[#229ED9] hover:bg-[#1d8ec4] active:scale-[0.99] text-white font-extrabold text-sm shadow-md shadow-sky-500/25 transition flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <TelegramIcon className="w-4 h-4" />
+                  <span>{isLoading ? 'Поиск профиля...' : 'Войти через Telegram'}</span>
+                </button>
+
+                <div className="relative flex items-center justify-center my-3">
+                  <div className="border-t border-gray-200 dark:border-neutral-800 w-full" />
+                  <span className="bg-white dark:bg-neutral-900 px-2.5 text-[10px] font-bold uppercase text-gray-400">
+                    или
+                  </span>
+                  <div className="border-t border-gray-200 dark:border-neutral-800 w-full" />
+                </div>
+
+                {/* Sub-mode selector tabs */}
+                <div className="grid grid-cols-2 gap-1.5 p-1 bg-gray-100 dark:bg-neutral-800 rounded-xl mb-4 text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setLoginMode('direct');
+                      setError('');
+                      setSelectedEmployee(null);
+                    }}
+                    className={`py-2 px-2.5 rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                      loginMode === 'direct'
+                        ? 'bg-white dark:bg-neutral-900 text-blue-600 dark:text-blue-400 shadow-sm'
+                        : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'
+                    }`}
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>По логину и паролю</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setLoginMode('point_team');
+                      setError('');
+                      setSelectedEmployee(null);
+                    }}
+                    className={`py-2 px-2.5 rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                      loginMode === 'point_team'
+                        ? 'bg-white dark:bg-neutral-900 text-teal-600 dark:text-teal-400 shadow-sm'
+                        : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'
+                    }`}
+                  >
+                    <Building2 className="w-3.5 h-3.5" />
+                    <span>Сотрудники точки</span>
+                  </button>
+                </div>
 
             {loginMode === 'direct' ? (
               /* Mode 1: Direct Login by username and password */
@@ -791,6 +1262,8 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
                 )}
               </div>
             )}
+              </>
+            )}
           </div>
         ) : activeForm === 'create' ? (
           /* Create Form */
@@ -802,7 +1275,11 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
               </h3>
               <button
                 type="button"
-                onClick={() => setActiveForm('none')}
+                onClick={() => {
+                  setActiveForm('none');
+                  setError('');
+                  setTgNotice('');
+                }}
                 className="text-xs font-semibold text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 cursor-pointer"
               >
                 Назад
@@ -814,6 +1291,31 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
                 {error}
               </div>
             )}
+
+            {/* Quick Telegram Auto-fill & Bind Button */}
+            <div className="mb-3.5">
+              <button
+                type="button"
+                onClick={handleFillTelegramForCreate}
+                className={`w-full py-2.5 px-3.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer ${
+                  createTgLink
+                    ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-300 dark:border-sky-700 text-sky-700 dark:text-sky-300'
+                    : 'bg-[#229ED9]/10 hover:bg-[#229ED9]/20 border-[#229ED9]/30 text-[#1b86ba] dark:text-sky-300'
+                }`}
+              >
+                <TelegramIcon className="w-4 h-4" />
+                <span>
+                  {createTgLink
+                    ? `Привязан Telegram (ID: ${createTgLink.telegram_id})`
+                    : 'Заполнить и привязать через Telegram'}
+                </span>
+              </button>
+              {tgNotice && createTgLink && (
+                <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium mt-1 text-center">
+                  ✓ {tgNotice}
+                </p>
+              )}
+            </div>
 
             <form onSubmit={handleCreateSubmit} className="space-y-3.5">
               <div>
@@ -961,7 +1463,11 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
               </h3>
               <button
                 type="button"
-                onClick={() => setActiveForm('none')}
+                onClick={() => {
+                  setActiveForm('none');
+                  setError('');
+                  setTgNotice('');
+                }}
                 className="text-xs font-semibold text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 cursor-pointer"
               >
                 Назад
@@ -973,6 +1479,31 @@ export const StartScreen: React.FC<StartScreenProps> = ({ tgId, onSuccess, onSup
                 {error}
               </div>
             )}
+
+            {/* Quick Telegram Auto-fill & Bind Button */}
+            <div className="mb-3.5">
+              <button
+                type="button"
+                onClick={handleFillTelegramForJoin}
+                className={`w-full py-2.5 px-3.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer ${
+                  joinTgLink
+                    ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-300 dark:border-sky-700 text-sky-700 dark:text-sky-300'
+                    : 'bg-[#229ED9]/10 hover:bg-[#229ED9]/20 border-[#229ED9]/30 text-[#1b86ba] dark:text-sky-300'
+                }`}
+              >
+                <TelegramIcon className="w-4 h-4" />
+                <span>
+                  {joinTgLink
+                    ? `Привязан Telegram (ID: ${joinTgLink.telegram_id})`
+                    : 'Заполнить и привязать через Telegram'}
+                </span>
+              </button>
+              {tgNotice && joinTgLink && (
+                <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium mt-1 text-center">
+                  ✓ {tgNotice}
+                </p>
+              )}
+            </div>
 
             <form onSubmit={handleJoinSubmit} className="space-y-3.5">
               <div>

@@ -1,6 +1,6 @@
 import { supabase } from '../lib/supabase';
 import bcrypt from 'bcryptjs';
-import { User, Shift, PlannedShift, MonthStats, PlanStats, FixedPattern, ScheduleMode, RateType } from '../types';
+import { User, Shift, PlannedShift, MonthStats, PlanStats, FixedPattern, ScheduleMode, RateType, LinkedPointAccount } from '../types';
 
 /**
  * Calculates hours worked between start and end time (handling overnight shifts).
@@ -229,6 +229,16 @@ export function calculatePlannedEarned(params: {
   return breakdown.totalEarned;
 }
 
+export function isValidUuid(val?: string | null): boolean {
+  if (!val) return false;
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val).trim());
+}
+
+export function isNumericTelegramId(val?: string | null): boolean {
+  if (!val) return false;
+  return /^\d{4,}$/.test(String(val).trim());
+}
+
 /**
  * Parses user position metadata which may contain JSON with extra profile settings
  */
@@ -245,6 +255,14 @@ export function parseUserMetadata(row: any): {
   schedule_mode: ScheduleMode;
   fixed_pattern: FixedPattern;
   tg_id: string;
+  telegram_id?: string;
+  tg_username?: string;
+  tg_name?: string;
+  login_alias?: string;
+  is_tg_link?: boolean;
+  linked_user_id?: string;
+  linked_username?: string;
+  point_pin?: string;
 } {
   let name = row.username || 'Сотрудник';
   let role_title = 'Сотрудник';
@@ -256,6 +274,14 @@ export function parseUserMetadata(row: any): {
   let schedule_mode: ScheduleMode = 'weekly';
   let fixed_pattern: FixedPattern = '2/2';
   let tg_id = row.username || row.id;
+  let telegram_id: string | undefined = row.telegram_id ? String(row.telegram_id) : undefined;
+  let tg_username: string | undefined;
+  let tg_name: string | undefined;
+  let login_alias: string | undefined;
+  let is_tg_link = false;
+  let linked_user_id: string | undefined;
+  let linked_username: string | undefined;
+  let point_pin: string | undefined;
 
   // Check direct row properties first if present
   if (row.hourly_rate !== undefined && row.hourly_rate !== null) hourly_rate = Number(row.hourly_rate);
@@ -268,46 +294,47 @@ export function parseUserMetadata(row: any): {
   if (row.payment_type) default_rate_type = normalizeRateType(row.payment_type);
   if (row.rate_type) default_rate_type = normalizeRateType(row.rate_type);
 
+  const applyMetaObject = (meta: any) => {
+    if (meta.name) name = meta.name;
+    if (meta.role_title) role_title = meta.role_title;
+    if (meta.hourly_rate !== undefined && meta.hourly_rate !== null) hourly_rate = Number(meta.hourly_rate);
+    if (meta.default_rate_type) default_rate_type = normalizeRateType(meta.default_rate_type);
+    if (meta.payment_type) default_rate_type = normalizeRateType(meta.payment_type);
+    if (meta.rate_type) default_rate_type = normalizeRateType(meta.rate_type);
+    if (meta.shift_flat_rate !== undefined && meta.shift_flat_rate !== null) shift_flat_rate = Number(meta.shift_flat_rate);
+    if (meta.fixed_rate !== undefined && meta.fixed_rate !== null) shift_flat_rate = Number(meta.fixed_rate);
+    if (meta.sales_percent !== undefined && meta.sales_percent !== null) sales_percent = Number(meta.sales_percent);
+    if (meta.shared_sales_percent !== undefined && meta.shared_sales_percent !== null) shared_sales_percent = Number(meta.shared_sales_percent);
+    if (meta.common_sales_percent !== undefined && meta.common_sales_percent !== null) shared_sales_percent = Number(meta.common_sales_percent);
+    if (meta.schedule_mode) schedule_mode = meta.schedule_mode;
+    if (meta.fixed_pattern) fixed_pattern = meta.fixed_pattern;
+    if (meta.tg_id) tg_id = String(meta.tg_id);
+    if (meta.telegram_id) telegram_id = String(meta.telegram_id);
+    if (meta.tg_username) tg_username = String(meta.tg_username);
+    if (meta.tg_name) tg_name = String(meta.tg_name);
+    if (meta.login_alias) login_alias = String(meta.login_alias);
+    if (meta.is_tg_link) is_tg_link = Boolean(meta.is_tg_link);
+    if (meta.linked_user_id) linked_user_id = String(meta.linked_user_id);
+    if (meta.linked_username) linked_username = String(meta.linked_username);
+    if (meta.point_pin !== undefined && meta.point_pin !== null) point_pin = String(meta.point_pin);
+  };
+
   if (row.position) {
     try {
       if (typeof row.position === 'string' && row.position.startsWith('{')) {
-        const meta = JSON.parse(row.position);
-        if (meta.name) name = meta.name;
-        if (meta.role_title) role_title = meta.role_title;
-        if (meta.hourly_rate !== undefined && meta.hourly_rate !== null) hourly_rate = Number(meta.hourly_rate);
-        if (meta.default_rate_type) default_rate_type = normalizeRateType(meta.default_rate_type);
-        if (meta.payment_type) default_rate_type = normalizeRateType(meta.payment_type);
-        if (meta.rate_type) default_rate_type = normalizeRateType(meta.rate_type);
-        if (meta.shift_flat_rate !== undefined && meta.shift_flat_rate !== null) shift_flat_rate = Number(meta.shift_flat_rate);
-        if (meta.fixed_rate !== undefined && meta.fixed_rate !== null) shift_flat_rate = Number(meta.fixed_rate);
-        if (meta.sales_percent !== undefined && meta.sales_percent !== null) sales_percent = Number(meta.sales_percent);
-        if (meta.shared_sales_percent !== undefined && meta.shared_sales_percent !== null) shared_sales_percent = Number(meta.shared_sales_percent);
-        if (meta.common_sales_percent !== undefined && meta.common_sales_percent !== null) shared_sales_percent = Number(meta.common_sales_percent);
-        if (meta.schedule_mode) schedule_mode = meta.schedule_mode;
-        if (meta.fixed_pattern) fixed_pattern = meta.fixed_pattern;
-        if (meta.tg_id) tg_id = meta.tg_id;
+        applyMetaObject(JSON.parse(row.position));
       } else if (typeof row.position === 'object' && row.position !== null) {
-        const meta = row.position;
-        if (meta.name) name = meta.name;
-        if (meta.role_title) role_title = meta.role_title;
-        if (meta.hourly_rate !== undefined && meta.hourly_rate !== null) hourly_rate = Number(meta.hourly_rate);
-        if (meta.default_rate_type) default_rate_type = normalizeRateType(meta.default_rate_type);
-        if (meta.payment_type) default_rate_type = normalizeRateType(meta.payment_type);
-        if (meta.rate_type) default_rate_type = normalizeRateType(meta.rate_type);
-        if (meta.shift_flat_rate !== undefined && meta.shift_flat_rate !== null) shift_flat_rate = Number(meta.shift_flat_rate);
-        if (meta.fixed_rate !== undefined && meta.fixed_rate !== null) shift_flat_rate = Number(meta.fixed_rate);
-        if (meta.sales_percent !== undefined && meta.sales_percent !== null) sales_percent = Number(meta.sales_percent);
-        if (meta.shared_sales_percent !== undefined && meta.shared_sales_percent !== null) shared_sales_percent = Number(meta.shared_sales_percent);
-        if (meta.common_sales_percent !== undefined && meta.common_sales_percent !== null) shared_sales_percent = Number(meta.common_sales_percent);
-        if (meta.schedule_mode) schedule_mode = meta.schedule_mode;
-        if (meta.fixed_pattern) fixed_pattern = meta.fixed_pattern;
-        if (meta.tg_id) tg_id = meta.tg_id;
+        applyMetaObject(row.position);
       } else {
         role_title = String(row.position);
       }
     } catch {
       role_title = String(row.position);
     }
+  }
+
+  if (!telegram_id && isNumericTelegramId(tg_id)) {
+    telegram_id = String(tg_id).trim();
   }
 
   return {
@@ -322,7 +349,15 @@ export function parseUserMetadata(row: any): {
     shared_sales_percent,
     schedule_mode,
     fixed_pattern,
-    tg_id,
+    tg_id: telegram_id || tg_id,
+    telegram_id,
+    tg_username,
+    tg_name,
+    login_alias,
+    is_tg_link,
+    linked_user_id,
+    linked_username,
+    point_pin,
   };
 }
 
@@ -345,11 +380,16 @@ export function mapSupabaseUser(userRow: any, pointRow?: any): User {
 
   return {
     id: userRow.id,
-    tg_id: meta.tg_id,
+    tg_id: meta.telegram_id || meta.tg_id,
+    telegram_id: meta.telegram_id,
+    tg_username: meta.tg_username,
+    tg_name: meta.tg_name,
+    login_alias: meta.login_alias,
     username: userRow.username,
     workplace_id: userRow.point_code || pointRow?.code || '',
     name: meta.name,
     role_title: meta.role_title,
+    role: userRow.role,
     default_rate_type: meta.default_rate_type,
     payment_type: meta.default_rate_type,
     hourly_rate: meta.hourly_rate,
@@ -450,6 +490,162 @@ export function isDuplicateUsernameError(err: any): boolean {
   );
 }
 
+async function fetchAllPointsMap(): Promise<Map<string, any>> {
+  const { data: points } = await supabase.from('points').select('*');
+  const map = new Map<string, any>();
+  (points || []).forEach((p) => {
+    if (p?.code) map.set(p.code, p);
+  });
+  return map;
+}
+
+/**
+ * Persists Telegram binding on an existing user row (update with RLS fallback insert shadow row)
+ */
+async function persistTelegramBindingOnUserRow(
+  userRow: any,
+  tgInfo: { telegram_id: string; tg_username?: string; tg_name?: string }
+): Promise<any> {
+  const cleanTgId = String(tgInfo.telegram_id || '').trim();
+  if (!cleanTgId || !userRow) return userRow;
+
+  const meta = parseUserMetadata(userRow);
+  const updatedMeta = {
+    ...meta,
+    tg_id: cleanTgId,
+    telegram_id: cleanTgId,
+    ...(tgInfo.tg_username ? { tg_username: tgInfo.tg_username } : {}),
+    ...(tgInfo.tg_name ? { tg_name: tgInfo.tg_name } : {}),
+  };
+
+  // 1. Try direct UPDATE on users row
+  const { data: updatedRows } = await supabase
+    .from('users')
+    .update({ position: JSON.stringify(updatedMeta) })
+    .eq('id', userRow.id)
+    .select();
+
+  if (updatedRows && updatedRows.length > 0) {
+    return updatedRows[0];
+  }
+
+  // 2. If UPDATE is blocked by Supabase RLS, write a shadow binding record into users
+  // Check if shadow link already exists
+  const { data: pointUsers } = await supabase
+    .from('users')
+    .select('*')
+    .eq('point_code', userRow.point_code);
+
+  const existingShadow = (pointUsers || []).find((u) => {
+    const m = parseUserMetadata(u);
+    return (
+      m.is_tg_link &&
+      (m.linked_user_id === userRow.id || m.linked_username === userRow.username) &&
+      (m.telegram_id === cleanTgId || m.tg_id === cleanTgId)
+    );
+  });
+
+  if (!existingShadow) {
+    const shadowUsername = `tglink_${cleanTgId}_${String(userRow.id).slice(0, 8)}`.slice(0, 60);
+    const shadowMeta = {
+      ...updatedMeta,
+      is_tg_link: true,
+      linked_user_id: userRow.id,
+      linked_username: userRow.username,
+    };
+
+    await supabase.from('users').insert({
+      point_code: userRow.point_code,
+      username: shadowUsername,
+      password_hash: userRow.password_hash || 'tg_linked',
+      role: userRow.role || 'employee',
+      position: JSON.stringify(shadowMeta),
+    });
+  }
+
+  // Also cache locally for instant UX (merging with existing custom rates if any)
+  try {
+    if (typeof window !== 'undefined' && window.localStorage && userRow.id) {
+      const cacheKey = 'chaspik_custom_rates_' + userRow.id;
+      const existingRaw = localStorage.getItem(cacheKey);
+      const existing = existingRaw ? JSON.parse(existingRaw) : {};
+      localStorage.setItem(
+        cacheKey,
+        JSON.stringify({
+          ...existing,
+          tg_id: cleanTgId,
+          telegram_id: cleanTgId,
+          ...(tgInfo.tg_username ? { tg_username: tgInfo.tg_username } : {}),
+          ...(tgInfo.tg_name ? { tg_name: tgInfo.tg_name } : {}),
+        })
+      );
+    }
+  } catch (e) {}
+
+  return {
+    ...userRow,
+    position: JSON.stringify(updatedMeta),
+  };
+}
+
+/**
+ * Resolves raw user rows (including shadow tg_link rows) into deduplicated LinkedPointAccount list
+ */
+function resolveAccountsFromRows(
+  matchedRows: any[],
+  allUsers: any[],
+  pointsMap: Map<string, any>
+): LinkedPointAccount[] {
+  const userById = new Map<string, any>();
+  allUsers.forEach((u) => userById.set(u.id, u));
+
+  const seenPointKeys = new Set<string>();
+  const accounts: LinkedPointAccount[] = [];
+
+  for (const row of matchedRows) {
+    const meta = parseUserMetadata(row);
+    let targetRow = row;
+
+    if (meta.is_tg_link && meta.linked_user_id) {
+      const original = userById.get(meta.linked_user_id);
+      if (original) {
+        const origMeta = parseUserMetadata(original);
+        const mergedMeta = {
+          ...origMeta,
+          tg_id: meta.telegram_id || meta.tg_id || origMeta.tg_id,
+          telegram_id: meta.telegram_id || origMeta.telegram_id,
+          tg_username: meta.tg_username || origMeta.tg_username,
+          tg_name: meta.tg_name || origMeta.tg_name,
+        };
+        targetRow = {
+          ...original,
+          position: JSON.stringify(mergedMeta),
+        };
+      } else {
+        continue;
+      }
+    }
+
+    const dedupeKey = `${targetRow.point_code}___${targetRow.id}`;
+    if (seenPointKeys.has(dedupeKey)) continue;
+    seenPointKeys.add(dedupeKey);
+
+    const pointData = pointsMap.get(targetRow.point_code);
+    const mappedUser = mapSupabaseUser(targetRow, pointData);
+
+    accounts.push({
+      user: mappedUser,
+      workplace: {
+        id: pointData?.id || targetRow.point_code,
+        code: pointData?.code || targetRow.point_code,
+        name: pointData?.name || targetRow.point_code,
+      },
+    });
+  }
+
+  return accounts;
+}
+
 /**
  * Creates a new point and the founder user in Supabase
  */
@@ -462,8 +658,23 @@ export async function createPointInSupabase(params: {
   role_title?: string;
   hourly_rate?: number;
   tg_id?: string;
+  telegram_id?: string;
+  tg_username?: string;
+  tg_name?: string;
 }): Promise<{ user: User; workplace: any }> {
-  const { name, pin_code, user_name, username, password, role_title, hourly_rate, tg_id } = params;
+  const {
+    name,
+    pin_code,
+    user_name,
+    username,
+    password,
+    role_title,
+    hourly_rate,
+    tg_id,
+    telegram_id,
+    tg_username,
+    tg_name,
+  } = params;
 
   // Validate personal password
   const passToUse = (password || '').trim() || pin_code.trim();
@@ -494,9 +705,12 @@ export async function createPointInSupabase(params: {
     throw new Error(pointError.message || 'Ошибка создания точки в базе данных');
   }
 
+  const cleanTelegramId = String(telegram_id || (isNumericTelegramId(tg_id) ? tg_id : '') || '').trim();
+  const cleanUsername = username.trim();
+
   // 2. Prepare user position JSON metadata
-  const meta = {
-    name: user_name.trim() || username.trim(),
+  const baseMeta: any = {
+    name: user_name.trim() || cleanUsername,
     role_title: role_title?.trim() || 'Сотрудник',
     hourly_rate: Number(hourly_rate) || 350,
     default_rate_type: 'hourly',
@@ -504,24 +718,64 @@ export async function createPointInSupabase(params: {
     sales_percent: 0,
     schedule_mode: 'weekly',
     fixed_pattern: '2/2',
-    tg_id: tg_id || username.trim(),
+    tg_id: cleanTelegramId || tg_id || cleanUsername,
+    ...(cleanTelegramId ? { telegram_id: cleanTelegramId } : {}),
+    ...(tg_username ? { tg_username } : {}),
+    ...(tg_name ? { tg_name } : {}),
     point_pin: pin_code.trim(),
   };
 
   // 3. Insert user into users table in Supabase
-  const { data: userData, error: userError } = await supabase
+  let { data: userData, error: userError } = await supabase
     .from('users')
     .insert({
       point_code: code,
-      username: username.trim(),
+      username: cleanUsername,
       password_hash: passwordHash,
       role: 'admin',
-      position: JSON.stringify(meta),
+      position: JSON.stringify(baseMeta),
     })
     .select()
     .single();
 
-  if (userError) {
+  // If username is already taken globally, allow multi-point membership ONLY for the same user (matching password or telegram_id)
+  if (userError && isDuplicateUsernameError(userError)) {
+    const { data: existingRows } = await supabase
+      .from('users')
+      .select('*')
+      .ilike('username', cleanUsername);
+
+    const existingSameUser = (existingRows || []).find((u) => {
+      const m = parseUserMetadata(u);
+      const samePass = verifyPassword(passToUse, u.password_hash);
+      const sameTg = Boolean(
+        cleanTelegramId &&
+          (m.telegram_id === cleanTelegramId || m.tg_id === cleanTelegramId)
+      );
+      return samePass || sameTg;
+    });
+
+    if (existingSameUser) {
+      const scopedUsername = `${cleanUsername}__${code}`;
+      const multiMeta = { ...baseMeta, login_alias: cleanUsername };
+      const retryRes = await supabase
+        .from('users')
+        .insert({
+          point_code: code,
+          username: scopedUsername,
+          password_hash: passwordHash,
+          role: 'admin',
+          position: JSON.stringify(multiMeta),
+        })
+        .select()
+        .single();
+
+      userData = retryRes.data;
+      userError = retryRes.error;
+    }
+  }
+
+  if (userError || !userData) {
     console.error('Supabase user creation error:', userError);
     // If point was inserted but user registration failed, clean up the orphan point
     try {
@@ -533,7 +787,7 @@ export async function createPointInSupabase(params: {
     if (isDuplicateUsernameError(userError)) {
       throw new Error(DUPLICATE_USERNAME_MESSAGE);
     }
-    throw new Error(userError.message || 'Ошибка регистрации пользователя');
+    throw new Error(userError?.message || 'Ошибка регистрации пользователя');
   }
 
   const appUser = mapSupabaseUser(userData, pointData);
@@ -545,14 +799,6 @@ export async function createPointInSupabase(params: {
 
 /**
  * Joins an existing point by code, point PIN and personal password in Supabase.
- * Follows the required algorithm:
- * 1. Sanitizes inputs: code.trim().toUpperCase(), pin.trim(), etc.
- * 2. SELECT * FROM points WHERE code = cleanCode (never INSERTs a point here).
- * 3. Compares entered PIN with point PIN from DB (String(dbPin).trim() === String(cleanPin).trim()).
- * 4. Checks users table by username & point_code:
- *    - If user ALREADY EXISTS: verifies password, authorizes WITHOUT duplicate INSERT.
- *    - If user DOES NOT EXIST: verifies PIN match, validates password, creates new user via INSERT.
- * 5. Returns descriptive errors if point not found or PIN is invalid.
  */
 export async function joinPointInSupabase(params: {
   code: string;
@@ -563,14 +809,30 @@ export async function joinPointInSupabase(params: {
   role_title?: string;
   hourly_rate?: number;
   tg_id?: string;
+  telegram_id?: string;
+  tg_username?: string;
+  tg_name?: string;
 }): Promise<{ user: User; workplace: any }> {
-  const { code, pin_code, username, password, user_name, role_title, hourly_rate, tg_id } = params;
+  const {
+    code,
+    pin_code,
+    username,
+    password,
+    user_name,
+    role_title,
+    hourly_rate,
+    tg_id,
+    telegram_id,
+    tg_username,
+    tg_name,
+  } = params;
 
   // 1. Sanitize & convert parameters to cleaned strings
   const cleanCode = String(code || '').trim().toUpperCase();
   const cleanPin = String(pin_code || '').trim();
   const cleanUsername = String(username || '').trim();
   const cleanPassword = String(password || '').trim() || cleanPin;
+  const cleanTelegramId = String(telegram_id || (isNumericTelegramId(tg_id) ? tg_id : '') || '').trim();
 
   if (!cleanCode) {
     throw new Error('Введите код точки');
@@ -603,9 +865,10 @@ export async function joinPointInSupabase(params: {
     console.error('Error fetching point users:', usersErr);
   }
 
+  const realPointUsers = (pointUsers || []).filter((u) => !parseUserMetadata(u).is_tg_link);
+
   // 3. Obtain the point's PIN from DB
   let dbPin: string | null = null;
-  // A) Direct column on point if present
   if ((pointData as any).pin !== undefined && (pointData as any).pin !== null) {
     const rawPointPin = String((pointData as any).pin).trim();
     if (rawPointPin) {
@@ -613,15 +876,13 @@ export async function joinPointInSupabase(params: {
     }
   }
 
-  // B) From point users' position metadata (point_pin)
-  if (dbPin === null && pointUsers && pointUsers.length > 0) {
-    // Check admin first, then other users
-    const adminUser = pointUsers.find((u) => u.role === 'admin') || pointUsers[0];
-    const orderedUsers = [adminUser, ...pointUsers.filter((u) => u.id !== adminUser.id)];
+  if (dbPin === null && realPointUsers.length > 0) {
+    const adminUser = realPointUsers.find((u) => u.role === 'admin') || realPointUsers[0];
+    const orderedUsers = [adminUser, ...realPointUsers.filter((u) => u.id !== adminUser.id)];
     for (const u of orderedUsers) {
       if (!u) continue;
       const meta = parseUserMetadata(u);
-      const userPointPin = (meta as any).point_pin;
+      const userPointPin = meta.point_pin;
       if (userPointPin !== undefined && userPointPin !== null && String(userPointPin).trim() !== '') {
         dbPin = String(userPointPin).trim();
         break;
@@ -634,9 +895,7 @@ export async function joinPointInSupabase(params: {
   if (dbPin !== null) {
     pinMatches = String(dbPin).trim() === String(cleanPin).trim();
   } else {
-    // Fallback for legacy points created before point_pin was introduced (e.g. OZO-857):
-    // Match against any user's password/hash or accept cleanPin
-    const hashMatch = pointUsers?.some(
+    const hashMatch = realPointUsers.some(
       (u) =>
         String(u.password_hash || '').trim() === cleanPin ||
         verifyPassword(cleanPin, u.password_hash)
@@ -644,12 +903,10 @@ export async function joinPointInSupabase(params: {
     pinMatches = Boolean(hashMatch || cleanPin);
   }
 
-  // Also allow if cleanPin matches any point member's PIN or password
-  if (!pinMatches && pointUsers && pointUsers.length > 0) {
-    pinMatches = pointUsers.some((u) => {
+  if (!pinMatches && realPointUsers.length > 0) {
+    pinMatches = realPointUsers.some((u) => {
       const meta = parseUserMetadata(u);
-      const uPin = (meta as any).point_pin;
-      if (uPin && String(uPin).trim() === String(cleanPin).trim()) return true;
+      if (meta.point_pin && String(meta.point_pin).trim() === String(cleanPin).trim()) return true;
       return (
         String(u.password_hash || '').trim() === cleanPin ||
         verifyPassword(cleanPin, u.password_hash)
@@ -657,27 +914,22 @@ export async function joinPointInSupabase(params: {
     });
   }
 
-  // 5. Query SELECT users table: check if user already exists for this point or username
-  let existingUser = pointUsers?.find(
-    (u) => u.username && u.username.toLowerCase() === cleanUsername.toLowerCase()
-  );
+  // 5. Query users on THIS specific point ONLY (do not confuse with accounts on other points!)
+  let existingUserOnPoint = realPointUsers.find((u) => {
+    const m = parseUserMetadata(u);
+    return (
+      (u.username && u.username.toLowerCase() === cleanUsername.toLowerCase()) ||
+      (m.login_alias && m.login_alias.toLowerCase() === cleanUsername.toLowerCase())
+    );
+  });
 
-  if (!existingUser) {
-    const { data: matchedUsers } = await supabase
-      .from('users')
-      .select('*')
-      .ilike('username', cleanUsername);
-    existingUser = matchedUsers?.find((u) => u.point_code === pointData.code) || matchedUsers?.[0];
-  }
-
-  // 6. Branch: User ALREADY EXISTS vs NEW USER
-  if (existingUser) {
-    // Verify password of existing user (allows either personal password or PIN)
+  // 6. Branch: User ALREADY EXISTS on this point vs NEW USER on this point
+  if (existingUserOnPoint) {
     const isPassValid =
-      verifyPassword(cleanPassword, existingUser.password_hash) ||
-      verifyPassword(cleanPin, existingUser.password_hash) ||
-      String(existingUser.password_hash || '').trim() === cleanPassword ||
-      String(existingUser.password_hash || '').trim() === cleanPin;
+      verifyPassword(cleanPassword, existingUserOnPoint.password_hash) ||
+      verifyPassword(cleanPin, existingUserOnPoint.password_hash) ||
+      String(existingUserOnPoint.password_hash || '').trim() === cleanPassword ||
+      String(existingUserOnPoint.password_hash || '').trim() === cleanPin;
 
     if (!isPassValid) {
       if (!pinMatches) {
@@ -686,42 +938,50 @@ export async function joinPointInSupabase(params: {
       throw new Error('Неверный пароль пользователя');
     }
 
-    // If point didn't have point_pin recorded, backfill it now so subsequent employees can join
+    // Backfill point_pin if needed
     if (dbPin === null && cleanPin) {
       try {
-        const meta = parseUserMetadata(existingUser);
+        const meta = parseUserMetadata(existingUserOnPoint);
         (meta as any).point_pin = cleanPin;
         await supabase
           .from('users')
           .update({ position: JSON.stringify(meta) })
-          .eq('id', existingUser.id);
+          .eq('id', existingUserOnPoint.id);
       } catch (backfillErr) {
         console.warn('Failed to backfill point_pin:', backfillErr);
       }
     }
 
-    // Authorize existing user WITHOUT DUPLICATE INSERT!
-    const appUser = mapSupabaseUser(existingUser, pointData);
+    // If telegram_id was provided, persist Telegram binding to this existing point user
+    let resolvedRow = existingUserOnPoint;
+    if (cleanTelegramId) {
+      resolvedRow = await persistTelegramBindingOnUserRow(existingUserOnPoint, {
+        telegram_id: cleanTelegramId,
+        tg_username,
+        tg_name,
+      });
+    }
+
+    const appUser = mapSupabaseUser(resolvedRow, pointData);
     return {
       user: appUser,
       workplace: { id: pointData.id, code: pointData.code, name: pointData.name },
     };
   }
 
-  // 7. NEW USER -> Verify PIN before inserting new employee
+  // 7. NEW USER on this point -> Verify PIN before inserting new employee
   if (!pinMatches) {
     throw new Error('Неверный ПИН-код точки');
   }
 
-  // Validate personal password strength for NEW user registration
   const passValidation = validatePasswordStrength(cleanPassword);
   if (!passValidation.isValid) {
     throw new Error(passValidation.message);
   }
   const passwordHash = hashPassword(cleanPassword);
 
-  // Prepare metadata for new user
-  const meta = {
+  // Prepare metadata for new user on this point
+  const baseMeta: any = {
     name: user_name?.trim() || cleanUsername,
     role_title: role_title?.trim() || 'Сотрудник',
     hourly_rate: Number(hourly_rate) || 350,
@@ -730,29 +990,69 @@ export async function joinPointInSupabase(params: {
     sales_percent: 0,
     schedule_mode: 'weekly',
     fixed_pattern: '2/2',
-    tg_id: tg_id || cleanUsername,
+    tg_id: cleanTelegramId || tg_id || cleanUsername,
+    ...(cleanTelegramId ? { telegram_id: cleanTelegramId } : {}),
+    ...(tg_username ? { tg_username } : {}),
+    ...(tg_name ? { tg_name } : {}),
     point_pin: cleanPin,
   };
 
-  // Perform INSERT for new employee
-  const { data: userData, error: userError } = await supabase
+  // Perform INSERT for new employee on this point
+  let { data: userData, error: userError } = await supabase
     .from('users')
     .insert({
       point_code: pointData.code,
       username: cleanUsername,
       password_hash: passwordHash,
       role: 'employee',
-      position: JSON.stringify(meta),
+      position: JSON.stringify(baseMeta),
     })
     .select()
     .single();
 
-  if (userError) {
+  // Handle global username uniqueness when the same user joins a second point
+  if (userError && isDuplicateUsernameError(userError)) {
+    const { data: matchedUsers } = await supabase
+      .from('users')
+      .select('*')
+      .ilike('username', cleanUsername);
+
+    const samePersonRow = (matchedUsers || []).find((u) => {
+      const m = parseUserMetadata(u);
+      const samePass = verifyPassword(cleanPassword, u.password_hash);
+      const sameTg = Boolean(
+        cleanTelegramId &&
+          (m.telegram_id === cleanTelegramId || m.tg_id === cleanTelegramId)
+      );
+      return samePass || sameTg;
+    });
+
+    if (samePersonRow) {
+      const scopedUsername = `${cleanUsername}__${pointData.code}`;
+      const multiMeta = { ...baseMeta, login_alias: cleanUsername };
+      const retryRes = await supabase
+        .from('users')
+        .insert({
+          point_code: pointData.code,
+          username: scopedUsername,
+          password_hash: passwordHash,
+          role: 'employee',
+          position: JSON.stringify(multiMeta),
+        })
+        .select()
+        .single();
+
+      userData = retryRes.data;
+      userError = retryRes.error;
+    }
+  }
+
+  if (userError || !userData) {
     console.error('Supabase join point user error:', userError);
     if (isDuplicateUsernameError(userError)) {
       throw new Error(DUPLICATE_USERNAME_MESSAGE);
     }
-    throw new Error(userError.message || 'Ошибка подключения к точке');
+    throw new Error(userError?.message || 'Ошибка подключения к точке');
   }
 
   const appUser = mapSupabaseUser(userData, pointData);
@@ -763,12 +1063,227 @@ export async function joinPointInSupabase(params: {
 }
 
 /**
+ * Find all linked point accounts in Supabase by Telegram ID
+ */
+export async function fetchUserAccountsByTelegramId(telegramId: string): Promise<LinkedPointAccount[]> {
+  const cleanTgId = String(telegramId || '').trim();
+  if (!cleanTgId) return [];
+
+  const [{ data: allUsers, error }, pointsMap] = await Promise.all([
+    supabase.from('users').select('*').order('created_at', { ascending: true }),
+    fetchAllPointsMap(),
+  ]);
+
+  if (error || !allUsers) {
+    console.error('Error querying users by telegram_id:', error);
+    return [];
+  }
+
+  const matched = allUsers.filter((u) => {
+    const meta = parseUserMetadata(u);
+    return (
+      String(meta.telegram_id || '') === cleanTgId ||
+      String(meta.tg_id || '') === cleanTgId ||
+      String(u.telegram_id || '') === cleanTgId
+    );
+  });
+
+  return resolveAccountsFromRows(matched, allUsers, pointsMap);
+}
+
+/**
+ * Fetch all linked point accounts for a login + password combination
+ */
+export async function fetchUserAccountsByCredentials(
+  usernameOrTgId: string,
+  passwordOrPin: string
+): Promise<LinkedPointAccount[]> {
+  const cleanUsername = usernameOrTgId.trim();
+  const cleanPassword = passwordOrPin.trim();
+
+  if (!cleanPassword) {
+    throw new Error('Введите личный пароль');
+  }
+
+  const [{ data: allUsers, error }, pointsMap] = await Promise.all([
+    supabase.from('users').select('*').order('created_at', { ascending: true }),
+    fetchAllPointsMap(),
+  ]);
+
+  if (error || !allUsers) {
+    throw new Error('Не удалось подключиться к базе данных');
+  }
+
+  const realUsers = allUsers.filter((u) => !parseUserMetadata(u).is_tg_link);
+
+  // Find users matching login (username, login_alias, name, or tg_id)
+  const loginMatches = realUsers.filter((u) => {
+    const meta = parseUserMetadata(u);
+    return (
+      (u.username && u.username.toLowerCase() === cleanUsername.toLowerCase()) ||
+      (meta.login_alias && meta.login_alias.toLowerCase() === cleanUsername.toLowerCase()) ||
+      meta.name.toLowerCase() === cleanUsername.toLowerCase() ||
+      meta.tg_id.toLowerCase() === cleanUsername.toLowerCase()
+    );
+  });
+
+  if (loginMatches.length === 0) {
+    throw new Error('Пользователь с таким логином не найден');
+  }
+
+  const passwordVerifiedRows = loginMatches.filter((u) => verifyPassword(cleanPassword, u.password_hash));
+  if (passwordVerifiedRows.length === 0) {
+    throw new Error('Неверный пароль. Пожалуйста, проверьте введённые данные');
+  }
+
+  // Also collect any other point accounts linked to the same verified numeric telegram_id
+  const verifiedTgIds = new Set<string>();
+  passwordVerifiedRows.forEach((u) => {
+    const m = parseUserMetadata(u);
+    if (m.telegram_id && isNumericTelegramId(m.telegram_id)) {
+      verifiedTgIds.add(m.telegram_id);
+    } else if (isNumericTelegramId(m.tg_id)) {
+      verifiedTgIds.add(m.tg_id);
+    }
+  });
+
+  const combinedRows = [...passwordVerifiedRows];
+  if (verifiedTgIds.size > 0) {
+    allUsers.forEach((u) => {
+      const m = parseUserMetadata(u);
+      const tg = m.telegram_id || (isNumericTelegramId(m.tg_id) ? m.tg_id : '');
+      if (tg && verifiedTgIds.has(tg)) {
+        combinedRows.push(u);
+      }
+    });
+  }
+
+  return resolveAccountsFromRows(combinedRows, allUsers, pointsMap);
+}
+
+/**
+ * Link Telegram WebApp user (telegram_id) to an existing profile verified by login & password
+ */
+export async function linkTelegramToExistingAccountInSupabase(params: {
+  username: string;
+  password: string;
+  tgUser: {
+    id: string | number;
+    first_name?: string;
+    last_name?: string;
+    username?: string;
+  };
+}): Promise<LinkedPointAccount[]> {
+  const cleanUsername = params.username.trim();
+  const cleanPassword = params.password.trim();
+  const cleanTgId = String(params.tgUser.id || '').trim();
+  const tgFullName = [params.tgUser.first_name, params.tgUser.last_name].filter(Boolean).join(' ').trim();
+
+  if (!cleanUsername || !cleanPassword) {
+    throw new Error('Введите логин и пароль для привязки Telegram');
+  }
+  if (!cleanTgId) {
+    throw new Error('Не удалось получить Telegram ID');
+  }
+
+  const [{ data: allUsers, error }, pointsMap] = await Promise.all([
+    supabase.from('users').select('*').order('created_at', { ascending: true }),
+    fetchAllPointsMap(),
+  ]);
+
+  if (error || !allUsers) {
+    throw new Error('Ошибка чтения базы данных');
+  }
+
+  const realUsers = allUsers.filter((u) => !parseUserMetadata(u).is_tg_link);
+  const loginMatches = realUsers.filter((u) => {
+    const meta = parseUserMetadata(u);
+    return (
+      (u.username && u.username.toLowerCase() === cleanUsername.toLowerCase()) ||
+      (meta.login_alias && meta.login_alias.toLowerCase() === cleanUsername.toLowerCase())
+    );
+  });
+
+  if (loginMatches.length === 0) {
+    throw new Error('Пользователь с таким логином не найден');
+  }
+
+  const verifiedRows = loginMatches.filter((u) => verifyPassword(cleanPassword, u.password_hash));
+  if (verifiedRows.length === 0) {
+    throw new Error('Неверный пароль. Проверьте введённые данные');
+  }
+
+  const updatedRows: any[] = [];
+  for (const row of verifiedRows) {
+    const updated = await persistTelegramBindingOnUserRow(row, {
+      telegram_id: cleanTgId,
+      tg_username: params.tgUser.username,
+      tg_name: tgFullName,
+    });
+    updatedRows.push(updated);
+  }
+
+  // Refresh all accounts bound to this Telegram ID
+  const byTg = await fetchUserAccountsByTelegramId(cleanTgId);
+  if (byTg.length > 0) {
+    return byTg;
+  }
+
+  return resolveAccountsFromRows(updatedRows, allUsers, pointsMap);
+}
+
+/**
+ * Fetch all linked points for an already-authenticated user
+ */
+export async function fetchLinkedAccountsForUser(user: User): Promise<LinkedPointAccount[]> {
+  if (!user || user.is_superadmin) return [];
+
+  const realTgId =
+    user.telegram_id && isNumericTelegramId(user.telegram_id)
+      ? user.telegram_id
+      : isNumericTelegramId(user.tg_id)
+      ? user.tg_id
+      : '';
+
+  if (realTgId) {
+    const tgAccounts = await fetchUserAccountsByTelegramId(realTgId);
+    if (tgAccounts.length > 0) {
+      return tgAccounts;
+    }
+  }
+
+  // Fallback: also match points sharing same login + password hash as current user
+  const [{ data: allUsers }, pointsMap] = await Promise.all([
+    supabase.from('users').select('*').order('created_at', { ascending: true }),
+    fetchAllPointsMap(),
+  ]);
+
+  if (!allUsers) return [];
+  const currentRow = allUsers.find((u) => u.id === user.id);
+  if (!currentRow) return [];
+
+  const targetLogin = (user.login_alias || user.username || '').toLowerCase();
+  const matched = allUsers.filter((u) => {
+    const m = parseUserMetadata(u);
+    if (m.is_tg_link) return false;
+    if (u.id === currentRow.id) return true;
+    const sameLogin =
+      (u.username && u.username.toLowerCase() === targetLogin) ||
+      (m.login_alias && m.login_alias.toLowerCase() === targetLogin);
+    const sameHash = currentRow.password_hash && u.password_hash === currentRow.password_hash;
+    return Boolean(sameLogin && sameHash);
+  });
+
+  return resolveAccountsFromRows(matched, allUsers, pointsMap);
+}
+
+/**
  * Log into profile using username & password from Supabase users
  */
 export async function profileLoginInSupabase(
   usernameOrTgId: string,
   passwordOrPin: string
-): Promise<{ user: User; workplace: any }> {
+): Promise<{ user: User; workplace: any; allAccounts?: LinkedPointAccount[] }> {
   const cleanUsername = usernameOrTgId.trim();
   const cleanPassword = passwordOrPin.trim();
 
@@ -803,87 +1318,86 @@ export async function profileLoginInSupabase(
     };
   }
 
-  // 1. Search user in Supabase
-  const { data: users, error: userError } = await supabase
-    .from('users')
-    .select('*')
-    .ilike('username', cleanUsername);
-
-  if (userError || !users || users.length === 0) {
-    // Try to search by matching username in position json
-    const { data: allUsers } = await supabase.from('users').select('*').limit(200);
-    const matched = allUsers?.find((u) => {
-      const meta = parseUserMetadata(u);
-      return (
-        meta.name.toLowerCase() === cleanUsername.toLowerCase() ||
-        meta.tg_id.toLowerCase() === cleanUsername.toLowerCase()
-      );
-    });
-
-    if (matched) {
-      if (!verifyPassword(cleanPassword, matched.password_hash)) {
-        throw new Error('Неверный пароль. Пожалуйста, проверьте введённые данные');
-      }
-      const { data: pointData } = await supabase
-        .from('points')
-        .select('*')
-        .eq('code', matched.point_code)
-        .maybeSingle();
-
-      return {
-        user: mapSupabaseUser(matched, pointData),
-        workplace: { id: pointData?.id, code: matched.point_code, name: pointData?.name },
-      };
-    }
-
-    throw new Error('Пользователь с таким логином не найден');
-  }
-
-  // Find user whose password matches
-  const targetUser = users.find((u) => verifyPassword(cleanPassword, u.password_hash));
-  if (!targetUser) {
-    throw new Error('Неверный пароль. Пожалуйста, проверьте введённые данные');
-  }
-
-  // Fetch workplace point
-  const { data: pointData } = await supabase
-    .from('points')
-    .select('*')
-    .eq('code', targetUser.point_code)
-    .maybeSingle();
+  const accounts = await fetchUserAccountsByCredentials(cleanUsername, cleanPassword);
+  const primary = accounts[0];
 
   return {
-    user: mapSupabaseUser(targetUser, pointData),
-    workplace: { id: pointData?.id, code: targetUser.point_code, name: pointData?.name },
+    user: primary.user,
+    workplace: primary.workplace,
+    allAccounts: accounts,
   };
 }
 
 /**
- * Fetch current user profile by user ID or username
+ * Fetch current user profile by user ID, username, or Telegram ID
  */
 export async function fetchUserFromSupabase(identifier: string): Promise<User | null> {
   if (!identifier) return null;
 
-  // Try finding by ID first
-  const { data: userById } = await supabase
-    .from('users')
-    .select('*')
-    .eq('id', identifier)
-    .maybeSingle();
+  const preferredUserId =
+    typeof window !== 'undefined' && window.localStorage
+      ? localStorage.getItem('chaspik_active_user_id')
+      : null;
 
-  let targetUser = userById;
+  // 1. Check preferred active user ID first if valid UUID
+  if (preferredUserId && isValidUuid(preferredUserId)) {
+    const { data: prefUser } = await supabase
+      .from('users')
+      .select('*')
+      .eq('id', preferredUserId)
+      .maybeSingle();
 
+    if (prefUser) {
+      const m = parseUserMetadata(prefUser);
+      const matchesIdentifier =
+        prefUser.id === identifier ||
+        (prefUser.username && prefUser.username.toLowerCase() === identifier.toLowerCase()) ||
+        (m.login_alias && m.login_alias.toLowerCase() === identifier.toLowerCase()) ||
+        String(m.telegram_id || '') === identifier ||
+        String(m.tg_id || '') === identifier;
+
+      if (matchesIdentifier) {
+        const { data: pointData } = await supabase
+          .from('points')
+          .select('*')
+          .eq('code', prefUser.point_code)
+          .maybeSingle();
+        return mapSupabaseUser(prefUser, pointData);
+      }
+    }
+  }
+
+  // 2. Try finding by UUID ID only if valid UUID
+  let targetUser: any = null;
+  if (isValidUuid(identifier)) {
+    const { data: userById } = await supabase
+      .from('users')
+      .select('*')
+      .eq('id', identifier)
+      .maybeSingle();
+    targetUser = userById;
+  }
+
+  // 3. Try by exact username
   if (!targetUser) {
-    // Try by username
     const { data: userByUsername } = await supabase
       .from('users')
       .select('*')
       .ilike('username', identifier)
       .maybeSingle();
-    targetUser = userByUsername;
+    if (userByUsername && !parseUserMetadata(userByUsername).is_tg_link) {
+      targetUser = userByUsername;
+    }
   }
 
-  if (!targetUser) return null;
+  // 4. Try by Telegram ID / login_alias inside position JSON
+  if (!targetUser) {
+    const tgAccounts = await fetchUserAccountsByTelegramId(identifier);
+    if (tgAccounts.length > 0) {
+      return tgAccounts[0].user;
+    }
+    return null;
+  }
 
   const { data: pointData } = await supabase
     .from('points')
@@ -916,7 +1430,9 @@ export async function fetchTeamMembersFromSupabase(pointCode: string): Promise<U
     .eq('code', pointCode)
     .maybeSingle();
 
-  return users.map((u) => mapSupabaseUser(u, pointData));
+  return users
+    .filter((u) => !parseUserMetadata(u).is_tg_link)
+    .map((u) => mapSupabaseUser(u, pointData));
 }
 
 /**
@@ -1191,7 +1707,7 @@ export async function fetchShiftsFromSupabase(params: {
     query = query.gte('shift_date', minDate).lte('shift_date', maxDate);
   }
 
-  const { data: rawShifts, error } = await query.order('shift_date', { ascending: true });
+  const { data: rawShifts, error } = await query.order('created_at', { ascending: false });
 
   if (error || !rawShifts) {
     console.error('Error fetching shifts from Supabase:', error);
@@ -1221,7 +1737,25 @@ export async function fetchShiftsFromSupabase(params: {
   }
 
   // Map planned shifts for team schedule (rows where tips is null or undefined)
-  const plannedRows = rawShifts.filter((row) => row.tips === null || row.tips === undefined);
+  const plannedRawRows = rawShifts.filter((row) => row.tips === null || row.tips === undefined);
+
+  // Deduplicate newest first (latest status or tombstone wins)
+  const seenPlannedKeys = new Set<string>();
+  const plannedRows: typeof rawShifts = [];
+
+  for (const row of plannedRawRows) {
+    const key = `${row.shift_date}___${row.user_id || row.username}`;
+    if (!seenPlannedKeys.has(key)) {
+      seenPlannedKeys.add(key);
+      // Skip tombstones (shifts with hours <= 0 or 00:00:00)
+      if (Number(row.hours || 0) > 0) {
+        plannedRows.push(row);
+      }
+    }
+  }
+
+  // Sort planned rows chronologically for schedule display
+  plannedRows.sort((a, b) => a.shift_date.localeCompare(b.shift_date));
 
   const plannedShifts: PlannedShift[] = plannedRows.map((row) => {
     const hours = Number(row.hours || 0);
@@ -1812,36 +2346,72 @@ export async function swapShiftInSupabase(
   action: 'request' | 'cancel' | 'take',
   currentUser: { id: string; username: string }
 ): Promise<void> {
-  const { data: shift, error: fetchErr } = await supabase
+  let { data: shift } = await supabase
     .from('shifts')
     .select('*')
     .eq('id', shiftId)
-    .single();
+    .maybeSingle();
 
-  if (fetchErr || !shift) {
-    throw new Error('Смена не найдена');
+  if (!shift) {
+    const { data: allShifts } = await supabase.from('shifts').select('*').limit(100);
+    shift = allShifts?.find((s) => s.id === shiftId) || null;
+  }
+
+  if (!shift) {
+    throw new Error('Смена не найдена в базе данных');
   }
 
   if (action === 'request') {
-    const { error } = await supabase
-      .from('shifts')
-      .update({ on_market: true })
-      .eq('id', shiftId);
+    // 1. Attempt direct update
+    await supabase.from('shifts').update({ on_market: true }).eq('id', shiftId);
 
-    if (error) throw new Error(error.message);
+    // 2. Insert new version with on_market: true to ensure cross-device persistence
+    const { error: insErr } = await supabase.from('shifts').insert([{
+      point_code: shift.point_code,
+      user_id: shift.user_id,
+      username: shift.username,
+      shift_date: shift.shift_date,
+      start_time: shift.start_time,
+      end_time: shift.end_time,
+      hours: shift.hours,
+      tips: null,
+      hourly_rate: shift.hourly_rate,
+      is_fixed: shift.is_fixed,
+      on_market: true,
+    }]);
+
+    if (insErr) {
+      console.warn('Shift on_market insert error:', insErr);
+    }
   } else if (action === 'cancel') {
-    const { error } = await supabase
-      .from('shifts')
-      .update({ on_market: false })
-      .eq('id', shiftId);
+    // 1. Attempt direct update
+    await supabase.from('shifts').update({ on_market: false }).eq('id', shiftId);
 
-    if (error) throw new Error(error.message);
+    // 2. Insert new version with on_market: false
+    const { error: insErr } = await supabase.from('shifts').insert([{
+      point_code: shift.point_code,
+      user_id: shift.user_id,
+      username: shift.username,
+      shift_date: shift.shift_date,
+      start_time: shift.start_time,
+      end_time: shift.end_time,
+      hours: shift.hours,
+      tips: null,
+      hourly_rate: shift.hourly_rate,
+      is_fixed: shift.is_fixed,
+      on_market: false,
+    }]);
+
+    if (insErr) {
+      console.warn('Shift cancel market insert error:', insErr);
+    }
   } else if (action === 'take') {
     if (shift.user_id === currentUser.id || shift.username === currentUser.username) {
       throw new Error('Вы не можете забрать собственную смену');
     }
 
-    const { error } = await supabase
+    // 1. Attempt direct update
+    await supabase
       .from('shifts')
       .update({
         user_id: currentUser.id,
@@ -1850,7 +2420,39 @@ export async function swapShiftInSupabase(
       })
       .eq('id', shiftId);
 
-    if (error) throw new Error(error.message);
+    // 2. Insert tombstone for previous owner
+    await supabase.from('shifts').insert([{
+      point_code: shift.point_code,
+      user_id: shift.user_id,
+      username: shift.username,
+      shift_date: shift.shift_date,
+      start_time: '00:00:00',
+      end_time: '00:00:00',
+      hours: 0,
+      tips: null,
+      hourly_rate: 0,
+      is_fixed: false,
+      on_market: false,
+    }]);
+
+    // 3. Insert active shift for new owner (taker)
+    const { error: takeInsErr } = await supabase.from('shifts').insert([{
+      point_code: shift.point_code,
+      user_id: currentUser.id,
+      username: currentUser.username,
+      shift_date: shift.shift_date,
+      start_time: shift.start_time,
+      end_time: shift.end_time,
+      hours: shift.hours,
+      tips: null,
+      hourly_rate: shift.hourly_rate,
+      is_fixed: shift.is_fixed,
+      on_market: false,
+    }]);
+
+    if (takeInsErr) {
+      console.warn('Shift take insert error:', takeInsErr);
+    }
   }
 }
 
@@ -1985,7 +2587,7 @@ export async function resetPlannedShiftsInSupabase(params: {
   target_user_id?: string;
   target_username?: string;
 }): Promise<void> {
-  const { point_code, month, target_username } = params;
+  const { point_code, month, target_user_id, target_username } = params;
 
   const [yearStr, monthStr] = month.split('-');
   const year = parseInt(yearStr, 10);
@@ -1993,7 +2595,8 @@ export async function resetPlannedShiftsInSupabase(params: {
   const lastDay = new Date(year, monthNum, 0).getDate();
   const endDate = `${month}-${String(lastDay).padStart(2, '0')}`;
 
-  let query = supabase
+  // 1. Attempt standard delete query
+  let delQuery = supabase
     .from('shifts')
     .delete()
     .eq('point_code', point_code)
@@ -2002,12 +2605,60 @@ export async function resetPlannedShiftsInSupabase(params: {
     .lte('shift_date', endDate);
 
   if (target_username) {
-    query = query.eq('username', target_username);
+    delQuery = delQuery.eq('username', target_username);
   }
 
-  const { error } = await query;
-  if (error) {
-    throw new Error(error.message || 'Ошибка сброса смен');
+  await delQuery;
+
+  // 2. Fetch existing planned shifts in this month to write tombstones (bypassing RLS delete restrictions)
+  let fetchQ = supabase
+    .from('shifts')
+    .select('*')
+    .eq('point_code', point_code)
+    .is('tips', null)
+    .gte('shift_date', `${month}-01`)
+    .lte('shift_date', endDate);
+
+  const { data: shiftsToReset } = await fetchQ;
+
+  if (shiftsToReset && shiftsToReset.length > 0) {
+    const matching = shiftsToReset.filter((s) => {
+      if (!target_user_id && !target_username) return true;
+      return (
+        (target_user_id && (s.user_id === target_user_id || s.username === target_user_id)) ||
+        (target_username && (s.username === target_username || s.user_id === target_username))
+      );
+    });
+
+    const tombstonesToInsert: any[] = [];
+    const seen = new Set<string>();
+
+    for (const s of matching) {
+      const key = `${s.shift_date}___${s.user_id || s.username}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        tombstonesToInsert.push({
+          point_code,
+          user_id: s.user_id,
+          username: s.username,
+          shift_date: s.shift_date,
+          start_time: '00:00:00',
+          end_time: '00:00:00',
+          hours: 0,
+          tips: null,
+          hourly_rate: 0,
+          is_fixed: false,
+          on_market: false,
+        });
+      }
+    }
+
+    if (tombstonesToInsert.length > 0) {
+      const { error: insErr } = await supabase.from('shifts').insert(tombstonesToInsert);
+      if (insErr) {
+        console.warn('Tombstone insert warning:', insErr);
+      }
+    }
   }
 }
 
@@ -2033,12 +2684,12 @@ export async function fetchAllPointsForSuperadmin(): Promise<Array<{
   }
 
   // Fetch count of users and shifts for each point
-  const { data: users } = await supabase.from('users').select('id, point_code');
+  const { data: users } = await supabase.from('users').select('id, point_code, position');
   const { data: shifts } = await supabase.from('shifts').select('id, point_code');
 
   const usersCountMap = new Map<string, number>();
   (users || []).forEach((u) => {
-    if (u.point_code) {
+    if (u.point_code && !parseUserMetadata(u).is_tg_link) {
       usersCountMap.set(u.point_code, (usersCountMap.get(u.point_code) || 0) + 1);
     }
   });

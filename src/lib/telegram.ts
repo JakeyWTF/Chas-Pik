@@ -54,11 +54,67 @@ export function initTelegramApp() {
   }
 }
 
-export function getTelegramUser() {
-  if (typeof window !== 'undefined' && window.Telegram?.WebApp?.initDataUnsafe?.user) {
-    return window.Telegram.WebApp.initDataUnsafe.user;
+export interface TelegramWebAppUser {
+  id: number;
+  first_name: string;
+  last_name?: string;
+  username?: string;
+  language_code?: string;
+}
+
+export function getTelegramUser(): TelegramWebAppUser | null {
+  if (typeof window === 'undefined') return null;
+
+  const directUser = window.Telegram?.WebApp?.initDataUnsafe?.user;
+  if (directUser && directUser.id) {
+    return directUser;
   }
+
+  // Fallback: check tgWebAppData in hash/search or Telegram WebApp sessionStorage
+  try {
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const searchParams = new URLSearchParams(window.location.search);
+    const rawWebAppData =
+      hashParams.get('tgWebAppData') ||
+      searchParams.get('tgWebAppData') ||
+      window.Telegram?.WebApp?.initData ||
+      '';
+
+    if (rawWebAppData) {
+      const innerParams = new URLSearchParams(rawWebAppData);
+      const userJson = innerParams.get('user');
+      if (userJson) {
+        const parsed = JSON.parse(userJson);
+        if (parsed && parsed.id) {
+          return parsed;
+        }
+      }
+    }
+
+    const sessionRaw = window.sessionStorage?.getItem('__telegram__initParams');
+    if (sessionRaw) {
+      const parsedSession = JSON.parse(sessionRaw);
+      if (parsedSession?.tgWebAppData) {
+        const innerParams = new URLSearchParams(parsedSession.tgWebAppData);
+        const userJson = innerParams.get('user');
+        if (userJson) {
+          const parsed = JSON.parse(userJson);
+          if (parsed && parsed.id) {
+            return parsed;
+          }
+        }
+      }
+    }
+  } catch (e) {
+    // Ignore parse errors
+  }
+
   return null;
+}
+
+export function getTelegramFullName(tgUser: TelegramWebAppUser | null | undefined): string {
+  if (!tgUser) return '';
+  return [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ').trim();
 }
 
 export function triggerHaptic(type: 'light' | 'medium' | 'heavy' | 'success' | 'warning' | 'error' = 'light') {

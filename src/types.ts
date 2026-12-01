@@ -7,6 +7,10 @@ export type FixedPattern = '2/2' | '3/3' | '5/2';
 export interface User {
   id: string;
   tg_id: string;
+  telegram_id?: string;
+  tg_username?: string;
+  tg_name?: string;
+  login_alias?: string;
   username?: string;
   workplace_id?: string;
   name: string;
@@ -25,6 +29,15 @@ export interface User {
   fixed_pattern?: FixedPattern;
   created_at: string;
   is_superadmin?: boolean;
+}
+
+export interface LinkedPointAccount {
+  user: User;
+  workplace: {
+    id: string;
+    code: string;
+    name: string;
+  };
 }
 
 export interface Workplace {

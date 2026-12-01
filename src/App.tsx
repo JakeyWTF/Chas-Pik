@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { CalendarDays, Users, ShieldCheck, ArrowLeft } from 'lucide-react';
-import { User, Shift, PlannedShift, MonthStats, PlanStats, RateType, ScheduleMode, FixedPattern, OnlinePresenceUser } from './types';
+import { CalendarDays, Users, ShieldCheck, ArrowLeft, LogOut } from 'lucide-react';
+import { User, Shift, PlannedShift, MonthStats, PlanStats, RateType, ScheduleMode, FixedPattern, OnlinePresenceUser, LinkedPointAccount } from './types';
 import { initTelegramApp, getTelegramUser, triggerHaptic } from './lib/telegram';
 import { supabase } from './lib/supabase';
 import { Header } from './components/Header';
@@ -14,6 +14,7 @@ import { ExportSummaryModal } from './components/ExportSummaryModal';
 import { SuperadminPanel } from './components/SuperadminPanel';
 import {
   fetchUserFromSupabase,
+  fetchLinkedAccountsForUser,
   fetchTeamMembersFromSupabase,
   fetchShiftsFromSupabase,
   saveActualShiftToSupabase,
@@ -39,12 +40,14 @@ export default function App() {
 
   // Active Telegram User ID or Username
   const [activeTgId, setActiveTgId] = useState<string>(() => {
+    if (sessionStorage.getItem('chaspik_manual_logout') === '1') return '';
     const tgUser = getTelegramUser();
     if (tgUser?.id) return String(tgUser.id);
     return localStorage.getItem('chaspik_tg_id') || '';
   });
 
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [linkedAccounts, setLinkedAccounts] = useState<LinkedPointAccount[]>([]);
   const [isInitializing, setIsInitializing] = useState(true);
 
   // Navigation tab: 'wallet' (Календарь - ФАКТ) / 'team' (Команда и график - ПЛАН)
@@ -73,6 +76,7 @@ export default function App() {
   const [editingPrefillPlanned, setEditingPrefillPlanned] = useState<PlannedShift | undefined>(undefined);
   const [rateSettingsOpen, setRateSettingsOpen] = useState(false);
   const [reportModalOpen, setReportModalOpen] = useState(false);
+  const [isAddPointModalOpen, setIsAddPointModalOpen] = useState(false);
 
   // Track online users with Supabase Realtime Presence
   useEffect(() => {
@@ -165,6 +169,9 @@ export default function App() {
     } catch (e) {
       console.warn('Storage cleanup notice:', e);
     }
+    if (sessionStorage.getItem('chaspik_manual_logout') === '1') {
+      return;
+    }
     const tgUser = getTelegramUser();
     if (tgUser?.id) {
       const idStr = String(tgUser.id);
@@ -214,8 +221,9 @@ export default function App() {
       return;
     }
 
-    if (!tgIdToFetch) {
+    if (!tgIdToFetch || sessionStorage.getItem('chaspik_manual_logout') === '1') {
       setCurrentUser(null);
+      setLinkedAccounts([]);
       setIsInitializing(false);
       return;
     }
@@ -224,8 +232,24 @@ export default function App() {
       const user = await fetchUserFromSupabase(tgIdToFetch);
       if (user && user.workplace_code) {
         setCurrentUser(user);
+        const accounts = await fetchLinkedAccountsForUser(user);
+        if (accounts.length > 0) {
+          setLinkedAccounts(accounts);
+        } else {
+          setLinkedAccounts([
+            {
+              user,
+              workplace: {
+                id: user.workplace_id || user.workplace_code,
+                code: user.workplace_code,
+                name: user.workplace_name || user.workplace_code,
+              },
+            },
+          ]);
+        }
       } else {
         setCurrentUser(null);
+        setLinkedAccounts([]);
       }
     } catch (err) {
       console.warn('Supabase fetch profile error:', err);
@@ -436,23 +460,72 @@ export default function App() {
   // Reset / Clear planned shifts for month directly in Supabase
   const handleResetPattern = async (resetData: { month: string; target_user_id?: string }) => {
     if (!currentUser?.workplace_code) return;
-    const targetMember = resetData.target_user_id ? teamMembers.find((m) => m.id === resetData.target_user_id) : undefined;
-    await resetPlannedShiftsInSupabase({
-      point_code: currentUser.workplace_code,
-      month: resetData.month,
-      target_user_id: resetData.target_user_id,
-      target_username: targetMember?.username,
-    });
+    const targetUserId = resetData.target_user_id || currentUser.id;
+    const targetMember = teamMembers.find((m) => m.id === targetUserId || m.username === targetUserId);
+    const targetUsername = targetMember?.username || (targetUserId === currentUser.id ? currentUser.username : undefined);
+
+    // Optimistically remove user's planned shifts for that month for instant UI responsiveness
+    setPlannedShifts((prev) =>
+      prev.filter((ps) => {
+        const matchesMonth = ps.date.startsWith(resetData.month);
+        const matchesUser =
+          ps.user_id === targetUserId ||
+          (targetUsername && ps.user_id === targetUsername) ||
+          (targetUsername && ps.user_name === targetUsername) ||
+          (targetMember?.name && ps.user_name === targetMember.name);
+        return !(matchesMonth && matchesUser);
+      })
+    );
+
+    try {
+      await resetPlannedShiftsInSupabase({
+        point_code: currentUser.workplace_code,
+        month: resetData.month,
+        target_user_id: targetUserId,
+        target_username: targetUsername,
+      });
+    } catch (e) {
+      console.error('Reset shifts error:', e);
+    }
     await fetchShiftsData(currentMonthStr, currentUser);
   };
 
   // Shift swap actions on planned shifts (Биржа подмен) directly in Supabase
   const handleSwapAction = async (shiftId: string, action: 'request' | 'take' | 'cancel', _note?: string) => {
     if (!currentUser) return;
-    await swapShiftInSupabase(shiftId, action, {
-      id: currentUser.id,
-      username: currentUser.username || currentUser.name,
-    });
+
+    // Optimistic UI update: instantly update shift swap status
+    setPlannedShifts((prev) =>
+      prev.map((ps) => {
+        if (ps.id === shiftId) {
+          if (action === 'request') {
+            return { ...ps, swap_status: 'seeking_swap', swap_note: _note || 'Ищу замену на эту смену' };
+          }
+          if (action === 'cancel') {
+            return { ...ps, swap_status: 'none', swap_note: undefined };
+          }
+          if (action === 'take') {
+            return {
+              ...ps,
+              user_id: currentUser.id,
+              user_name: currentUser.name || currentUser.username,
+              swap_status: 'none',
+              swap_note: undefined,
+            };
+          }
+        }
+        return ps;
+      })
+    );
+
+    try {
+      await swapShiftInSupabase(shiftId, action, {
+        id: currentUser.id,
+        username: currentUser.username || currentUser.name,
+      });
+    } catch (e) {
+      console.error('Swap shift error:', e);
+    }
     await fetchShiftsData(currentMonthStr, currentUser);
   };
 
@@ -528,10 +601,12 @@ export default function App() {
 
   const handleSuperadminLogout = () => {
     try {
+      sessionStorage.setItem('chaspik_manual_logout', '1');
       localStorage.removeItem('chaspik_is_superadmin');
       localStorage.removeItem('chaspik_superadmin_selected_point');
       localStorage.removeItem('chaspik_tg_id');
       localStorage.removeItem('chaspik_user');
+      localStorage.removeItem('chaspik_active_user_id');
       localStorage.removeItem('point_id');
     } catch (e) {
       console.warn('Superadmin storage cleanup error:', e);
@@ -539,6 +614,8 @@ export default function App() {
     setIsSuperadmin(false);
     setIsSuperadminOverviewOpen(false);
     setCurrentUser(null);
+    setLinkedAccounts([]);
+    setIsAddPointModalOpen(false);
     setActiveTgId('');
     setMyShifts([]);
     setPlannedShifts([]);
@@ -554,13 +631,18 @@ export default function App() {
     }
 
     try {
+      sessionStorage.setItem('chaspik_manual_logout', '1');
       localStorage.removeItem('chaspik_tg_id');
       localStorage.removeItem('chaspik_user');
+      localStorage.removeItem('chaspik_active_user_id');
       localStorage.removeItem('chaspik_saved_accounts');
+      localStorage.removeItem('point_id');
     } catch (e) {
       console.warn('Storage clear notice:', e);
     }
     setCurrentUser(null);
+    setLinkedAccounts([]);
+    setIsAddPointModalOpen(false);
     setActiveTgId('');
     setMyShifts([]);
     setPlannedShifts([]);
@@ -568,18 +650,74 @@ export default function App() {
     setPlanStats({ plannedTotalEarned: 0, plannedTotalHours: 0, plannedShiftsCount: 0 });
   };
 
-  // Workplace joined callback
-  const handleWorkplaceJoined = (_workplace: any, user: User) => {
-    setCurrentUser(user);
-    if (user.username || user.tg_id) {
-      const idToStore = user.username || user.tg_id;
+  // Merge newly resolved point accounts without duplicates
+  const mergeAccountsList = (existing: LinkedPointAccount[], incoming: LinkedPointAccount[]) => {
+    const map = new Map<string, LinkedPointAccount>();
+    [...existing, ...incoming].forEach((acc) => {
+      const key = `${acc.workplace.code}___${acc.user.id}`;
+      map.set(key, acc);
+    });
+    return Array.from(map.values());
+  };
+
+  // Multi-point resolution callback from StartScreen (login / Telegram / join / create)
+  const handleAccountsResolved = (accounts: LinkedPointAccount[], selected: LinkedPointAccount) => {
+    sessionStorage.removeItem('chaspik_manual_logout');
+    const merged = accounts.length > 0 ? accounts : [selected];
+    setLinkedAccounts((prev) => (isAddPointModalOpen ? mergeAccountsList(prev, merged) : merged));
+    setCurrentUser(selected.user);
+    setIsAddPointModalOpen(false);
+
+    const idToStore = selected.user.telegram_id || selected.user.username || selected.user.tg_id;
+    if (idToStore) {
       setActiveTgId(idToStore);
       localStorage.setItem('chaspik_tg_id', idToStore);
-      fetchShiftsData(currentMonthStr, user);
-      if (user.workplace_code) {
-        fetchTeamMembers(user.workplace_code);
-      }
     }
+    localStorage.setItem('chaspik_active_user_id', selected.user.id);
+    if (selected.workplace?.id) {
+      localStorage.setItem('point_id', String(selected.workplace.id));
+    }
+
+    fetchShiftsData(currentMonthStr, selected.user);
+    if (selected.user.workplace_code) {
+      fetchTeamMembers(selected.user.workplace_code);
+    }
+  };
+
+  // Switch between linked points directly from Header dropdown
+  const handleSwitchPoint = (account: LinkedPointAccount) => {
+    setMyShifts([]);
+    setPlannedShifts([]);
+    setStats({ totalEarned: 0, totalHours: 0, shiftsCount: 0 });
+    setPlanStats({ plannedTotalEarned: 0, plannedTotalHours: 0, plannedShiftsCount: 0 });
+
+    setCurrentUser(account.user);
+    localStorage.setItem('chaspik_active_user_id', account.user.id);
+    if (account.workplace?.id) {
+      localStorage.setItem('point_id', String(account.workplace.id));
+    }
+    const idToStore = account.user.telegram_id || account.user.username || account.user.tg_id;
+    if (idToStore) {
+      localStorage.setItem('chaspik_tg_id', idToStore);
+    }
+
+    fetchShiftsData(currentMonthStr, account.user);
+    if (account.user.workplace_code) {
+      fetchTeamMembers(account.user.workplace_code);
+    }
+  };
+
+  // Workplace joined callback
+  const handleWorkplaceJoined = (workplace: any, user: User) => {
+    const account: LinkedPointAccount = {
+      user,
+      workplace: {
+        id: workplace?.id || user.workplace_id || user.workplace_code || '',
+        code: workplace?.code || user.workplace_code || '',
+        name: workplace?.name || user.workplace_name || user.workplace_code || '',
+      },
+    };
+    handleAccountsResolved([account], account);
   };
 
   // 1. Initial Loading Spinner
@@ -613,6 +751,7 @@ export default function App() {
         key="start-screen-view"
         tgId={effectiveTgId}
         onSuccess={handleWorkplaceJoined}
+        onAccountsResolved={handleAccountsResolved}
         onSuperadminLogin={handleSuperadminLogin}
       />
     );
@@ -668,44 +807,63 @@ export default function App() {
           </div>
         )}
 
-        {/* App Header with Logo, Settings and Logout */}
+        {/* App Header with Logo, Point Switcher and Settings */}
         <Header
           user={currentUser}
           onlineCount={onlineCount}
           onOpenRateSettings={() => {
             if (!isSuperadmin) setRateSettingsOpen(true);
           }}
-          onLogout={handleLogout}
           isSuperadmin={isSuperadmin}
+          linkedAccounts={linkedAccounts}
+          onSwitchPoint={handleSwitchPoint}
+          onAddPoint={() => setIsAddPointModalOpen(true)}
         />
 
         {/* Main Content Area */}
         <main className="flex-1 pb-24 overflow-y-auto">
           {activeTab === 'wallet' ? (
-            <div key="tab-wallet-content">
-              {/* Financial Dashboard (FACTUAL SALARY ONLY) */}
-              <FinancialDashboard
-                stats={stats}
-                monthName={currentMonthLocative}
-                user={currentUser}
-                onOpenRateSettings={() => {
-                  if (!isSuperadmin) setRateSettingsOpen(true);
-                }}
-                isSuperadmin={isSuperadmin}
-              />
+            <div key="tab-wallet-content" className="min-h-full flex flex-col justify-between">
+              <div>
+                {/* Financial Dashboard (FACTUAL SALARY ONLY) */}
+                <FinancialDashboard
+                  stats={stats}
+                  monthName={currentMonthLocative}
+                  user={currentUser}
+                  onOpenRateSettings={() => {
+                    if (!isSuperadmin) setRateSettingsOpen(true);
+                  }}
+                  isSuperadmin={isSuperadmin}
+                />
 
-              {/* Month Interactive Calendar Grid (FACT + PLAN overlay) */}
-              <CalendarMonth
-                currentDate={currentDate}
-                selectedDate={selectedDate}
-                shifts={myShifts}
-                plannedShifts={plannedShifts}
-                currentUser={currentUser}
-                onSelectDate={(d) => setSelectedDate(d)}
-                onOpenShiftModal={handleOpenShiftModal}
-                onConfirmPlan={handleConfirmPlan}
-                onChangeMonth={handleChangeMonth}
-              />
+                {/* Month Interactive Calendar Grid (FACT + PLAN overlay) */}
+                <CalendarMonth
+                  currentDate={currentDate}
+                  selectedDate={selectedDate}
+                  shifts={myShifts}
+                  plannedShifts={plannedShifts}
+                  currentUser={currentUser}
+                  onSelectDate={(d) => setSelectedDate(d)}
+                  onOpenShiftModal={handleOpenShiftModal}
+                  onConfirmPlan={handleConfirmPlan}
+                  onChangeMonth={handleChangeMonth}
+                />
+              </div>
+
+              {/* Dedicated Logout Section above Bottom Navigation */}
+              <div className="px-4 pt-4 pb-3 mt-4 border-t border-gray-100 dark:border-neutral-800/80">
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('warning');
+                    handleLogout();
+                  }}
+                  className="w-full py-3 px-4 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-950/50 active:scale-[0.99] text-rose-600 dark:text-rose-400 font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Выйти из профиля</span>
+                </button>
+              </div>
             </div>
           ) : (
             /* Team Schedule & Shift Swap Exchange Tab (PLAN) */
@@ -794,7 +952,6 @@ export default function App() {
             onlineUsers={onlineUsers}
             onClose={() => setRateSettingsOpen(false)}
             onSave={handleSaveRateSettings}
-            onLogout={handleLogout}
           />
         )}
 
@@ -805,6 +962,18 @@ export default function App() {
             month={currentMonthStr}
             tgId={currentUser.tg_id}
           />
+        )}
+
+        {isAddPointModalOpen && !isSuperadmin && (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm overflow-y-auto">
+            <StartScreen
+              key="add-point-modal-screen"
+              tgId={currentUser.telegram_id || activeTgId || currentUser.tg_id}
+              onSuccess={handleWorkplaceJoined}
+              onAccountsResolved={handleAccountsResolved}
+              onCancel={() => setIsAddPointModalOpen(false)}
+            />
+          </div>
         )}
 
       </div>

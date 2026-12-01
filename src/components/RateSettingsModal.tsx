@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, Settings, Check, DollarSign, Percent, Clock, LogOut, UserCheck, Users, Eye, EyeOff, Lock } from 'lucide-react';
+import { X, Settings, Check, DollarSign, Percent, Clock, UserCheck, Users, Eye, EyeOff, Lock } from 'lucide-react';
 import { User, RateType, OnlinePresenceUser } from '../types';
 import { triggerHaptic } from '../lib/telegram';
 import { DUPLICATE_USERNAME_MESSAGE, isDuplicateUsernameError, validatePasswordStrength } from '../services/supabaseService';
@@ -20,7 +20,6 @@ interface RateSettingsModalProps {
     username?: string;
     password?: string;
   }) => Promise<void>;
-  onLogout?: () => void;
 }
 
 export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
@@ -30,7 +29,6 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
   onlineUsers = [],
   onClose,
   onSave,
-  onLogout,
 }) => {
   const [roleTitle, setRoleTitle] = useState<string>(user?.role_title || 'Сотрудник');
   const [username, setUsername] = useState<string>(user?.username || '');
@@ -442,23 +440,6 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
               <span>{isSaving ? 'Сохранение...' : 'Применить настройки'}</span>
             </button>
           </div>
-
-          {onLogout && (
-            <div className="pt-2 border-t border-gray-100 dark:border-neutral-800">
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic('warning');
-                  onClose();
-                  onLogout();
-                }}
-                className="w-full py-2.5 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 font-semibold text-xs flex items-center justify-center gap-1.5 hover:bg-rose-100 dark:hover:bg-rose-900/40 transition cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>Выйти из заведения</span>
-              </button>
-            </div>
-          )}
         </form>
       </div>
     </div>

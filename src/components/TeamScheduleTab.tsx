@@ -104,8 +104,73 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
   const [approvedToast, setApprovedToast] = useState(false);
   const [exportToast, setExportToast] = useState(false);
 
+  // Reset confirmation modal & feedback toast
+  const [showResetConfirmModal, setShowResetConfirmModal] = useState(false);
+  const [resetToastMessage, setResetToastMessage] = useState<string | null>(null);
+  const [swapToastMessage, setSwapToastMessage] = useState<string | null>(null);
+
   // Swapping loading state
   const [isSwapping, setIsSwapping] = useState<string | null>(null);
+
+  // Helper to determine if a planned shift belongs to current user
+  const isUserOwnShift = (shift: PlannedShift, user: User | null): boolean => {
+    if (!user) return false;
+    return (
+      shift.user_id === user.id ||
+      shift.user_id === user.username ||
+      Boolean(user.username && shift.user_name === user.username) ||
+      Boolean(user.name && shift.user_name === user.name)
+    );
+  };
+
+  const handleRequestSwapWithFeedback = async (shiftId: string, shiftDate?: string) => {
+    try {
+      setIsSwapping(shiftId);
+      triggerHaptic('success');
+      await onRequestSwap(shiftId, 'Ищу замену на эту смену');
+      setSwapToastMessage(`Смена ${shiftDate ? `за ${shiftDate}` : ''} успешно выставлена на биржу подмен!`);
+      setTimeout(() => setSwapToastMessage(null), 3500);
+    } catch (err: any) {
+      console.error(err);
+      setSwapToastMessage(err.message || 'Ошибка при выставлении смены на биржу');
+      setTimeout(() => setSwapToastMessage(null), 3500);
+    } finally {
+      setIsSwapping(null);
+    }
+  };
+
+  const handleCancelSwapWithFeedback = async (shiftId: string) => {
+    try {
+      setIsSwapping(shiftId);
+      triggerHaptic('light');
+      await onCancelSwap(shiftId);
+      setSwapToastMessage('Смена отозвана с биржи подмен');
+      setTimeout(() => setSwapToastMessage(null), 3000);
+    } catch (err: any) {
+      console.error(err);
+    } finally {
+      setIsSwapping(null);
+    }
+  };
+
+  const handleTakeSwapWithFeedback = async (shiftId: string) => {
+    try {
+      setIsSwapping(shiftId);
+      triggerHaptic('success');
+      try {
+        confetti({ particleCount: 35, spread: 60, origin: { y: 0.7 } });
+      } catch (e) {}
+      await onTakeSwap(shiftId);
+      setSwapToastMessage('🤝 Вы успешно забрали смену себе!');
+      setTimeout(() => setSwapToastMessage(null), 3500);
+    } catch (err: any) {
+      console.error(err);
+      setSwapToastMessage(err.message || 'Не удалось забрать смену');
+      setTimeout(() => setSwapToastMessage(null), 3500);
+    } finally {
+      setIsSwapping(null);
+    }
+  };
 
   // Planned shift modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -559,14 +624,27 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
     }
   };
 
-  const handleResetMonthGrid = async () => {
+  const handleOpenResetConfirm = () => {
+    triggerHaptic('light');
+    setShowResetConfirmModal(true);
+  };
+
+  const handleConfirmResetMonthGrid = async () => {
     if (!onResetPattern) return;
     try {
       setIsResetting(true);
       triggerHaptic('warning');
-      await onResetPattern({ month: currentMonthStr });
+      setShowResetConfirmModal(false);
+      await onResetPattern({
+        month: currentMonthStr,
+        target_user_id: patternUserId || currentUser?.id,
+      });
+      const monthName = MONTH_NAMES[monthDate.getMonth()] || currentMonthStr;
+      setResetToastMessage(`Сетка смен за ${monthName} успешно сброшена`);
+      setTimeout(() => setResetToastMessage(null), 3500);
     } catch (err) {
       console.error(err);
+      alert('Не удалось сбросить смены');
     } finally {
       setIsResetting(false);
     }
@@ -810,7 +888,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                   {dayPlannedShifts.length > 0 ? (
                     <div className="space-y-2">
                       {dayPlannedShifts.map((shift) => {
-                        const isOwn = shift.user_id === currentUser?.id;
+                        const isOwn = isUserOwnShift(shift, currentUser);
                         const isSwap = shift.swap_status === 'seeking_swap';
 
                         return (
@@ -856,7 +934,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                                 <div className="flex items-start gap-1.5 text-xs text-amber-800 dark:text-amber-300 mb-2">
                                   <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
                                   <div>
-                                    <span className="font-bold">🔄 Нужна замена / Отдать смену</span>
+                                    <span className="font-bold">🔄 На бирже подмен</span>
                                     {shift.swap_note && (
                                       <div className="text-[11px] text-amber-700 dark:text-amber-400 italic">
                                         «{shift.swap_note}»
@@ -867,17 +945,15 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
 
                                 {isOwn ? (
                                   <button
-                                    onClick={() => {
-                                      triggerHaptic('light');
-                                      onCancelSwap(shift.id);
-                                    }}
+                                    onClick={() => handleCancelSwapWithFeedback(shift.id)}
+                                    disabled={isSwapping === shift.id}
                                     className="w-full py-1.5 text-xs font-semibold rounded-lg bg-neutral-200 dark:bg-neutral-700 text-gray-800 dark:text-gray-200 hover:bg-neutral-300 transition"
                                   >
-                                    ❌ Отозвать свой запрос на бирже
+                                    <span>{isSwapping === shift.id ? 'Отзываем...' : '❌ Отозвать смену с биржи'}</span>
                                   </button>
                                 ) : (
                                   <button
-                                    onClick={() => handleTakeSwap(shift.id)}
+                                    onClick={() => handleTakeSwapWithFeedback(shift.id)}
                                     disabled={isSwapping === shift.id}
                                     className="w-full py-2 text-xs font-extrabold rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-98 text-black shadow flex items-center justify-center gap-1.5 transition"
                                   >
@@ -894,13 +970,12 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 <button
-                                  onClick={() => {
-                                    triggerHaptic('light');
-                                    onRequestSwap(shift.id, 'Ищу замену на эту смену');
-                                  }}
-                                  className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1"
+                                  disabled={isSwapping === shift.id}
+                                  onClick={() => handleRequestSwapWithFeedback(shift.id, shift.date)}
+                                  className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1 cursor-pointer"
                                 >
-                                  <Repeat className="w-3 h-3" /> Отдать на биржу
+                                  <Repeat className="w-3 h-3" />
+                                  <span>{isSwapping === shift.id ? 'Отправка...' : 'Отдать на биржу'}</span>
                                 </button>
                               </div>
                             )}
@@ -966,10 +1041,10 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
               </div>
               <button
                 type="button"
-                onClick={handleResetMonthGrid}
+                onClick={handleOpenResetConfirm}
                 disabled={isResetting}
-                className="px-2 py-1 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 text-rose-600 dark:text-rose-400 rounded-lg text-[10px] font-extrabold flex items-center gap-1 transition"
-                title="Сбросить все смены за текущий месяц"
+                className="px-2.5 py-1.5 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 text-rose-600 dark:text-rose-400 rounded-lg text-[10px] font-extrabold flex items-center gap-1 transition cursor-pointer active:scale-95"
+                title="Сбросить все запланированные смены за текущий месяц"
               >
                 <Trash2 className="w-3 h-3" />
                 <span>{isResetting ? 'Сброс...' : 'Сбросить сетку за месяц'}</span>
@@ -1222,7 +1297,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
             {selectedMonthDayShifts.filter((s) => !s.is_day_off).length > 0 ? (
               <div className="space-y-2 max-h-60 overflow-y-auto">
                 {selectedMonthDayShifts.filter((s) => !s.is_day_off).map((shift) => {
-                  const isOwn = shift.user_id === currentUser?.id;
+                  const isOwn = isUserOwnShift(shift, currentUser);
                   const isSwap = shift.swap_status === 'seeking_swap';
 
                   return (
@@ -1257,30 +1332,26 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                         <div className="mt-2.5 pt-2 border-t border-amber-800/60">
                           <div className="text-xs text-amber-300 font-bold flex items-center gap-1 mb-1.5">
                             <AlertTriangle className="w-3.5 h-3.5" />
-                            <span>На бирже подмен</span>
+                            <span>⚠️ На бирже подмен</span>
                           </div>
                           {isOwn ? (
                             <button
                               type="button"
-                              onClick={async () => {
-                                await onCancelSwap(shift.id);
-                                setSelectedMonthDate(null);
-                              }}
-                              className="w-full py-1.5 bg-neutral-800 text-amber-300 font-bold text-xs rounded-lg hover:bg-neutral-700"
+                              disabled={isSwapping === shift.id}
+                              onClick={() => handleCancelSwapWithFeedback(shift.id)}
+                              className="w-full py-2 bg-neutral-800 text-amber-300 font-bold text-xs rounded-xl hover:bg-neutral-700 flex items-center justify-center gap-1.5 transition"
                             >
-                              ❌ Отозвать запрос на подмену
+                              <span>{isSwapping === shift.id ? 'Отзываем...' : '❌ Отозвать смену с биржи'}</span>
                             </button>
                           ) : (
                             <button
                               type="button"
-                              onClick={async () => {
-                                await handleTakeSwap(shift.id);
-                                setSelectedMonthDate(null);
-                              }}
-                              className="w-full py-2 bg-amber-500 text-black font-extrabold text-xs rounded-xl hover:bg-amber-400 flex items-center justify-center gap-1"
+                              disabled={isSwapping === shift.id}
+                              onClick={() => handleTakeSwapWithFeedback(shift.id)}
+                              className="w-full py-2 bg-amber-500 text-black font-extrabold text-xs rounded-xl hover:bg-amber-400 flex items-center justify-center gap-1.5 transition shadow"
                             >
                               <Handshake className="w-4 h-4" />
-                              <span>🤝 Забрать смену себе</span>
+                              <span>{isSwapping === shift.id ? 'Забираем...' : '🤝 Забрать смену себе'}</span>
                             </button>
                           )}
                         </div>
@@ -1300,13 +1371,12 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                           {isOwn && (
                             <button
                               type="button"
-                              onClick={async () => {
-                                await onRequestSwap(shift.id, 'Ищу замену на эту смену');
-                                setSelectedMonthDate(null);
-                              }}
-                              className="text-[11px] font-bold text-amber-400 hover:underline flex items-center gap-1"
+                              disabled={isSwapping === shift.id}
+                              onClick={() => handleRequestSwapWithFeedback(shift.id, shift.date)}
+                              className="text-[11px] font-bold text-amber-400 hover:underline flex items-center gap-1 cursor-pointer"
                             >
-                              <Repeat className="w-3 h-3" /> Отдать на биржу
+                              <Repeat className="w-3.5 h-3.5" />
+                              <span>{isSwapping === shift.id ? 'Отправка...' : 'Отдать на биржу'}</span>
                             </button>
                           )}
                         </div>
@@ -1334,6 +1404,81 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
               <span>➕ Назначить смену на этот день</span>
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Confirmation Modal for Resetting Month Grid */}
+      {showResetConfirmModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs">
+          <div className="w-full max-w-sm bg-neutral-900 border border-neutral-800 rounded-2xl p-5 shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/20 text-rose-400 flex items-center justify-center flex-shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-white">Сбросить сетку за месяц?</h3>
+                <p className="text-xs text-neutral-400 mt-0.5">
+                  {MONTH_NAMES[monthDate.getMonth()]} {monthDate.getFullYear()}
+                </p>
+              </div>
+            </div>
+
+            <p className="text-xs text-neutral-300 leading-relaxed">
+              Вы уверены, что хотите удалить все запланированные смены за <strong className="text-white">{MONTH_NAMES[monthDate.getMonth()]} {monthDate.getFullYear()}</strong> для сотрудника <strong className="text-white">{(teamMembers.find((m) => m.id === patternUserId) || currentUser)?.name || 'Сотрудник'}</strong>?
+            </p>
+            <p className="text-[11px] text-rose-400 bg-rose-950/30 border border-rose-800/40 rounded-lg p-2">
+              ⚠️ Смены выбранного сотрудника за этот месяц будут полностью удалены из базы данных Supabase.
+            </p>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowResetConfirmModal(false)}
+                className="flex-1 py-2.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded-xl text-xs font-bold transition cursor-pointer"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmResetMonthGrid}
+                disabled={isResetting}
+                className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-500 active:scale-98 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 shadow cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isResetting ? 'Очистка...' : 'Да, сбросить'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Toast Notification: Shift Swap */}
+      {swapToastMessage && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 max-w-md w-[92%] bg-amber-500 text-black px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-2.5 text-xs font-extrabold animate-in fade-in slide-in-from-top-3 duration-200">
+          <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+          <span className="flex-1 leading-snug">{swapToastMessage}</span>
+          <button
+            type="button"
+            onClick={() => setSwapToastMessage(null)}
+            className="p-1 hover:bg-black/15 rounded-lg text-black text-sm"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* Toast Notification: Grid Reset */}
+      {resetToastMessage && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 max-w-md w-[92%] bg-emerald-600 text-white px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-2.5 text-xs font-extrabold animate-in fade-in slide-in-from-top-3 duration-200">
+          <Check className="w-4 h-4 flex-shrink-0" />
+          <span className="flex-1 leading-snug">{resetToastMessage}</span>
+          <button
+            type="button"
+            onClick={() => setResetToastMessage(null)}
+            className="p-1 hover:bg-white/15 rounded-lg text-white text-sm"
+          >
+            ✕
+          </button>
         </div>
       )}
 
