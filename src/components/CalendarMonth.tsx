@@ -3,6 +3,8 @@ import { ChevronLeft, ChevronRight, Plus, Check } from 'lucide-react';
 import { Shift, PlannedShift, User, LinkedPointAccount } from '../types';
 import { triggerHaptic } from '../lib/telegram';
 import { getPointColorTheme } from '../lib/pointColors';
+import { getCurrencySymbol } from '../lib/currency';
+import { useLanguage } from '../contexts/LanguageContext';
 
 interface CalendarMonthProps {
   currentDate: Date;
@@ -12,18 +14,12 @@ interface CalendarMonthProps {
   currentUser?: User | null;
   linkedAccounts?: LinkedPointAccount[];
   selectedPointFilter?: string;
+  isSuperadmin?: boolean;
   onSelectDate: (dateStr: string) => void;
   onOpenShiftModal: (dateStr: string, prefillFromPlan?: PlannedShift, existingShift?: Shift) => void;
   onConfirmPlan?: (dateStr: string, plannedShift?: PlannedShift) => Promise<void>;
   onChangeMonth: (delta: number) => void;
 }
-
-const MONTH_NAMES = [
-  'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
-  'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'
-];
-
-const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 
 export const CalendarMonth: React.FC<CalendarMonthProps> = ({
   currentDate,
@@ -33,11 +29,15 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
   currentUser,
   linkedAccounts = [],
   selectedPointFilter = 'ALL',
+  isSuperadmin = false,
   onSelectDate,
   onOpenShiftModal,
   onConfirmPlan,
   onChangeMonth,
 }) => {
+  const { lang, locale, t } = useLanguage();
+  const MONTH_NAMES = t.dates.monthsNominative;
+  const WEEKDAYS = t.dates.weekdaysMonFirst;
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
 
@@ -65,9 +65,16 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
     actualShiftsByDate.set(s.date, arr);
   });
 
-  // Group user's PLANNED shifts by date
+  // Group user's (or all point employees' in superadmin mode) PLANNED shifts by date
   const plannedShiftsByDate = new Map<string, PlannedShift[]>();
   plannedShifts.forEach((ps) => {
+    if (ps.is_confirmed_fact) return;
+    if (isSuperadmin) {
+      const arr = plannedShiftsByDate.get(ps.date) || [];
+      arr.push(ps);
+      plannedShiftsByDate.set(ps.date, arr);
+      return;
+    }
     const isMine =
       myIdentifiers.has(ps.user_id) ||
       (ps.user_id && myIdentifiers.has(ps.user_id.toLowerCase())) ||
@@ -145,7 +152,9 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
   const formatSelectedDateTitle = (dStr: string) => {
     if (!dStr) return '';
     const [, m, d] = dStr.split('-').map(Number);
-    const mName = MONTH_NAMES[(m || 1) - 1]?.toLowerCase() || '';
+    const mArr = t.dates.monthsGenitive;
+    const mRaw = mArr[(m || 1) - 1] || '';
+    const mName = lang === 'ru' ? mRaw.toLowerCase() : mRaw;
     return `${d} ${mName}`;
   };
 
@@ -157,21 +166,28 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
     if (item.workplace_name) return item.workplace_name;
     const code = getShiftPointCode(item);
     const matched = linkedAccounts.find((a) => a.workplace.code === code);
-    return matched?.workplace.name || code || 'Точка';
+    return matched?.workplace.name || code || t.common.point;
   };
 
   const selectedActualShiftsAll = actualShiftsByDate.get(selectedDate) || [];
   const selectedActualWorkShifts = selectedActualShiftsAll.filter((s) => !s.is_day_off);
   const selectedActualDayOffShifts = selectedActualShiftsAll.filter((s) => s.is_day_off);
   const confirmedPointCodesOnSelectedDate = new Set(
-    selectedActualWorkShifts.map((s) => getShiftPointCode(s).toUpperCase())
+    selectedActualWorkShifts.map((s) =>
+      isSuperadmin
+        ? `${(s.user_id || s.user_name || '').toLowerCase()}___${getShiftPointCode(s).toUpperCase()}`
+        : getShiftPointCode(s).toUpperCase()
+    )
   );
 
-  // Unconfirmed planned shifts on selected date (not yet turned into actual shifts on the same point)
+  // Unconfirmed planned shifts on selected date (not yet turned into actual shifts on the same point/user)
   const selectedPlannedWorkShifts = (plannedShiftsByDate.get(selectedDate) || []).filter((ps) => {
-    if (ps.is_day_off) return false;
+    if (ps.is_day_off || ps.is_confirmed_fact) return false;
     const pCode = getShiftPointCode(ps).toUpperCase();
-    return !confirmedPointCodesOnSelectedDate.has(pCode);
+    const key = isSuperadmin
+      ? `${(ps.user_id || ps.user_name || '').toLowerCase()}___${pCode}`
+      : pCode;
+    return !confirmedPointCodesOnSelectedDate.has(key);
   });
 
   const hasMultiplePoints = linkedAccounts.length > 1;
@@ -182,10 +198,10 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
       <div className="flex items-center justify-between mb-2.5">
         <div className="flex items-center gap-2">
           <h2 className="text-base font-bold text-gray-900 dark:text-gray-100 font-sans">
-            Календарь смен
+            {t.calendar.title}
           </h2>
           <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
-            ФАКТ
+            {t.calendar.factBadge}
           </span>
         </div>
 
@@ -196,7 +212,7 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
               onChangeMonth(-1);
             }}
             className="p-1 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white rounded"
-            aria-label="Предыдущий месяц"
+            aria-label={t.calendar.prevMonthAria}
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
@@ -209,7 +225,7 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
               onChangeMonth(1);
             }}
             className="p-1 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white rounded"
-            aria-label="Следующий месяц"
+            aria-label={t.calendar.nextMonthAria}
           >
             <ChevronRight className="w-4 h-4" />
           </button>
@@ -260,10 +276,21 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
             const isToday = cell.dateStr === todayStr;
 
             const actualWork = cell.actualShifts.filter((s) => !s.is_day_off);
-            const confirmedCodes = new Set(actualWork.map((s) => getShiftPointCode(s).toUpperCase()));
-            const unconfirmedPlanned = cell.plannedShifts.filter(
-              (ps) => !ps.is_day_off && !confirmedCodes.has(getShiftPointCode(ps).toUpperCase())
+            const confirmedCodes = new Set(
+              actualWork.map((s) =>
+                isSuperadmin
+                  ? `${(s.user_id || s.user_name || '').toLowerCase()}___${getShiftPointCode(s).toUpperCase()}`
+                  : getShiftPointCode(s).toUpperCase()
+              )
             );
+            const unconfirmedPlanned = cell.plannedShifts.filter((ps) => {
+              if (ps.is_day_off || ps.is_confirmed_fact) return false;
+              const pCode = getShiftPointCode(ps).toUpperCase();
+              const key = isSuperadmin
+                ? `${(ps.user_id || ps.user_name || '').toLowerCase()}___${pCode}`
+                : pCode;
+              return !confirmedCodes.has(key);
+            });
             const isDayOffOnly = actualWork.length === 0 && cell.actualShifts.some((s) => s.is_day_off);
 
             const totalDayHours = Math.round(
@@ -335,7 +362,7 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
                       isSelected ? 'text-blue-100' : 'text-emerald-600 dark:text-emerald-400'
                     }`}
                   >
-                    {totalDayHours}ч
+                    {totalDayHours}{t.common.hoursShort}
                   </span>
                 )}
 
@@ -345,7 +372,7 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
                       isSelected ? 'text-blue-100' : 'text-blue-500 dark:text-blue-400'
                     }`}
                   >
-                    ПЛАН
+                    {t.calendar.planBadge}
                   </span>
                 )}
               </button>
@@ -361,8 +388,8 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
               onOpenShiftModal(selectedDate || todayStr, selectedPlannedWorkShifts[0]);
             }}
             className="w-12 h-12 rounded-full bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-white flex items-center justify-center shadow-lg shadow-emerald-500/40 transition-transform"
-            title="Внести фактическую смену"
-            aria-label="Внести фактическую смену"
+            title={t.calendar.addFactFabTitle}
+            aria-label={t.calendar.addFactFabTitle}
           >
             <Plus className="w-6 h-6 stroke-[2.5]" />
           </button>
@@ -377,6 +404,9 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
             const pCode = getShiftPointCode(shift);
             const pName = getShiftPointName(shift);
             const theme = getPointColorTheme(pCode, linkedAccounts);
+            const shiftCurrencySymbol = getCurrencySymbol(
+              shift.currency || linkedAccounts.find((a) => a.workplace.code === pCode)?.user.currency || currentUser?.currency
+            );
 
             return (
               <div
@@ -390,11 +420,11 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div
-                    className={`w-8 h-8 rounded-xl text-white flex items-center justify-center flex-shrink-0 font-bold text-xs ${
+                    className={`px-1.5 min-w-[36px] h-8 rounded-xl text-white flex items-center justify-center flex-shrink-0 font-bold text-[10px] ${
                       hasMultiplePoints ? theme.dot : 'bg-emerald-500'
                     }`}
                   >
-                    ФАКТ
+                    {t.calendar.factBadge}
                   </div>
                   <div className="min-w-0">
                     {/* Point marker badge */}
@@ -408,40 +438,43 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
                       </span>
                     </div>
 
-                    <div className="text-xs font-bold text-gray-900 dark:text-gray-100 flex items-center gap-1.5">
+                    <div className="text-xs font-bold text-gray-900 dark:text-gray-100 flex items-center gap-1.5 flex-wrap">
+                      {isSuperadmin && shift.user_name && (
+                        <span className="text-indigo-600 dark:text-indigo-400">{shift.user_name} •</span>
+                      )}
                       <span>
-                        {formatSelectedDateTitle(selectedDate)}: {shift.start_time} – {shift.end_time} ({shift.hours_worked}ч)
+                        {formatSelectedDateTitle(selectedDate)}: {shift.start_time} – {shift.end_time} ({shift.hours_worked}{t.common.hoursShort})
                       </span>
                     </div>
                     <div className="text-[11px] text-gray-600 dark:text-gray-300 mt-0.5">
-                      {shift.rate_type === 'hourly' && `Почасовая (${shift.hourly_rate} ₽/ч)`}
+                      {shift.rate_type === 'hourly' && `${t.calendar.hourlySchemePrefix} (${shift.hourly_rate} ${shiftCurrencySymbol}${t.common.perHourShort})`}
                       {shift.rate_type === 'percent' &&
-                        `Личный ${shift.sales_percent}%${
-                          (shift.shared_sales_percent ?? 0) > 0 ? ` + от точки ${shift.shared_sales_percent}%` : ''
+                        `${t.calendar.personalSchemePrefix} ${shift.sales_percent}%${
+                          (shift.shared_sales_percent ?? 0) > 0 ? ` ${t.calendar.fromPointPrefix} ${shift.shared_sales_percent}%` : ''
                         }`}
-                      {shift.rate_type === 'fixed_shift' && `Оклад за выход (${shift.shift_flat_rate} ₽)`}
+                      {shift.rate_type === 'fixed_shift' && `${t.calendar.flatSchemePrefix} (${shift.shift_flat_rate} ${shiftCurrencySymbol})`}
                       {shift.rate_type === 'combined' && (
                         <span>
-                          Комбинированная
+                          {t.calendar.combinedSchemeLabel}
                           {(shift.personal_sales_earned ?? 0) > 0
-                            ? ` (+${(shift.personal_sales_earned ?? 0).toLocaleString('ru-RU')}₽ личн.%)`
+                            ? ` (+${(shift.personal_sales_earned ?? 0).toLocaleString(locale)} ${shiftCurrencySymbol} ${t.calendar.personalPctShort})`
                             : ''}
                           {(shift.shared_sales_earned ?? 0) > 0
-                            ? ` (+${(shift.shared_sales_earned ?? 0).toLocaleString('ru-RU')}₽ касса)`
+                            ? ` (+${(shift.shared_sales_earned ?? 0).toLocaleString(locale)} ${shiftCurrencySymbol} ${t.calendar.sharedPctShort})`
                             : ''}
                         </span>
                       )}
-                      {shift.tips > 0 && ` + чай ${shift.tips} ₽`}
+                      {shift.tips > 0 && ` ${t.calendar.tipsPrefix} ${shift.tips} ${shiftCurrencySymbol}`}
                     </div>
                   </div>
                 </div>
 
                 <div className="text-right flex-shrink-0 pl-2">
                   <span className={`text-sm font-extrabold font-mono block ${hasMultiplePoints ? theme.accentText : 'text-emerald-700 dark:text-emerald-300'}`}>
-                    +{shift.total_earned.toLocaleString('ru-RU')} ₽
+                    +{shift.total_earned.toLocaleString(locale)} {shiftCurrencySymbol}
                   </span>
                   <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">
-                    В расчете ЗП
+                    {t.calendar.inPayroll}
                   </span>
                 </div>
               </div>
@@ -455,6 +488,9 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
             const theme = getPointColorTheme(pCode, linkedAccounts);
             const matchedAcc = linkedAccounts.find((a) => a.workplace.code === pCode);
             const fallbackRate = matchedAcc?.user.hourly_rate || currentUser?.hourly_rate || 350;
+            const planCurrencySymbol = getCurrencySymbol(
+              plannedShift.currency || matchedAcc?.user.currency || currentUser?.currency
+            );
 
             return (
               <div
@@ -463,8 +499,8 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
               >
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 min-w-0">
-                    <div className="w-7 h-7 rounded-lg bg-blue-500 text-white flex items-center justify-center font-bold text-[10px] flex-shrink-0">
-                      ПЛАН
+                    <div className="px-1.5 min-w-[32px] h-7 rounded-lg bg-blue-500 text-white flex items-center justify-center font-bold text-[10px] flex-shrink-0">
+                      {t.calendar.planBadge}
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 mb-0.5 flex-wrap">
@@ -477,18 +513,19 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
                         </span>
                       </div>
                       <div className="text-xs font-bold text-blue-900 dark:text-blue-200">
-                        {formatSelectedDateTitle(selectedDate)}: {plannedShift.start_time} – {plannedShift.end_time} ({plannedShift.hours_worked}ч)
+                        {isSuperadmin && plannedShift.user_name ? `${plannedShift.user_name} • ` : ''}
+                        {formatSelectedDateTitle(selectedDate)}: {plannedShift.start_time} – {plannedShift.end_time} ({plannedShift.hours_worked}{t.common.hoursShort})
                       </div>
                       <div className="text-[11px] text-blue-700 dark:text-blue-300">
-                        По плану:{' '}
+                        {t.calendar.plannedPayPrefix}{' '}
                         <b className="font-mono">
                           {(
                             plannedShift.planned_earned ||
                             Math.round((plannedShift.hours_worked || 0) * fallbackRate)
-                          ).toLocaleString('ru-RU')}{' '}
-                          ₽
+                          ).toLocaleString(locale)}{' '}
+                          {planCurrencySymbol}
                         </b>{' '}
-                        (не зачислено в ЗП)
+                        ({t.calendar.notIncludedInPayroll})
                       </div>
                     </div>
                   </div>
@@ -507,7 +544,7 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
                   className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer"
                 >
                   <Check className="w-4 h-4" />
-                  <span>⚡ Подтвердить как отработанную (ФАКТ)</span>
+                  <span>{t.calendar.confirmAsWorkedBtn}</span>
                 </button>
               </div>
             );
@@ -523,9 +560,9 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
                 className="p-3 rounded-xl bg-gray-50 dark:bg-neutral-800/60 border border-gray-200 dark:border-neutral-700 flex items-center justify-between cursor-pointer"
               >
                 <div className="text-xs text-gray-500 font-medium">
-                  📅 {formatSelectedDateTitle(selectedDate)} — Отмечен как выходной
+                  📅 {formatSelectedDateTitle(selectedDate)} — {t.calendar.markedAsDayOff}
                 </div>
-                <span className="text-xs text-blue-600 font-semibold">Изменить</span>
+                <span className="text-xs text-blue-600 font-semibold">{t.calendar.editShort}</span>
               </div>
             )}
 
@@ -539,10 +576,10 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
               className="p-3 rounded-xl border border-dashed border-gray-200 dark:border-neutral-700 flex items-center justify-between cursor-pointer hover:bg-gray-50 dark:hover:bg-neutral-800/40 transition"
             >
               <div className="text-xs text-gray-500">
-                📅 {formatSelectedDateTitle(selectedDate)}: нет фактической смены
+                📅 {formatSelectedDateTitle(selectedDate)}: {t.calendar.noActualShiftOnDate}
               </div>
               <span className="text-xs text-emerald-600 font-semibold flex items-center gap-1">
-                <Plus className="w-3.5 h-3.5" /> Внести факт
+                <Plus className="w-3.5 h-3.5" /> {t.calendar.logFactShort}
               </span>
             </div>
           ) : (
@@ -557,7 +594,7 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
                 className="w-full py-2.5 px-3 rounded-xl border border-dashed border-gray-200 dark:border-neutral-700 text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/20 flex items-center justify-center gap-1.5 transition cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Добавить смену на другую точку за {formatSelectedDateTitle(selectedDate)}</span>
+                <span>{t.calendar.addShiftOtherPointFor} {formatSelectedDateTitle(selectedDate)}</span>
               </button>
             )
           )}

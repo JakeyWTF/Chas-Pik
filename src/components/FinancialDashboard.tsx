@@ -3,6 +3,9 @@ import { Zap, Clock, CalendarCheck, TrendingUp, Sparkles, ChevronRight, Plus, St
 import { MonthStats, User, LinkedPointAccount } from '../types';
 import { triggerHaptic } from '../lib/telegram';
 import { getPointColorTheme } from '../lib/pointColors';
+import { getCurrencySymbol, getCurrencyCode } from '../lib/currency';
+import { useLanguage } from '../contexts/LanguageContext';
+import { pluralize } from '../lib/i18n';
 
 interface FinancialDashboardProps {
   stats: MonthStats;
@@ -27,6 +30,7 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
   onSelectPointFilter,
   onAddPoint,
 }) => {
+  const { lang, locale, t } = useLanguage();
   const avgPerShift = stats.shiftsCount > 0 ? Math.round(stats.totalEarned / stats.shiftsCount) : 0;
   const avgPerHour = stats.totalHours > 0 ? Math.round(stats.totalEarned / stats.totalHours) : 0;
   const hasMultiplePoints = linkedAccounts.length > 1;
@@ -35,6 +39,16 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
     selectedPointFilter !== 'ALL'
       ? linkedAccounts.find((a) => a.workplace.code === selectedPointFilter)
       : undefined;
+
+  const activeCurrencyCode = getCurrencyCode(activeFilterAccount?.user.currency || user?.currency);
+  const currencySymbol = getCurrencySymbol(activeCurrencyCode);
+  const hoursWord = pluralize(lang, stats.totalHours, {
+    ruOne: t.plurals.hourOne,
+    ruFew: t.plurals.hourFew,
+    ruMany: t.plurals.hourMany,
+    enOne: t.plurals.hourOne,
+    enMany: t.plurals.hourMany,
+  });
 
   return (
     <div className="px-4 pt-3 pb-2">
@@ -50,7 +64,7 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-blue-100 text-xs font-semibold tracking-wide uppercase min-w-0">
               <Zap className="w-4 h-4 text-amber-300 fill-amber-300 flex-shrink-0" />
-              <span className="truncate">Заработано в {monthName}:</span>
+              <span className="truncate">{t.dashboard.earnedInPrefix} {monthName}:</span>
             </div>
 
             {user && !isSuperadmin && (
@@ -64,10 +78,10 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
               >
                 <span>
                   {user.default_rate_type === 'hourly'
-                    ? `${user.hourly_rate} ₽/ч`
+                    ? `${user.hourly_rate} ${currencySymbol}${t.common.perHourShort}`
                     : user.default_rate_type === 'percent'
                     ? `${user.sales_percent}%`
-                    : 'Ставка'}
+                    : t.dashboard.rateBadgeFallback}
                 </span>
                 <ChevronRight className="w-3 h-3 text-white/70" />
               </button>
@@ -76,11 +90,14 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
 
           {/* Total earned amount + "+ Добавить точку" action inside the blue card */}
           <div className="mt-2 flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-baseline gap-1">
+            <div className="flex items-baseline gap-1.5">
               <span className="text-3xl sm:text-4xl font-extrabold tracking-tight font-sans">
-                {stats.totalEarned.toLocaleString('ru-RU')}
+                {stats.totalEarned.toLocaleString(locale)}
               </span>
-              <span className="text-xl sm:text-2xl font-bold text-blue-100">₽</span>
+              <span className="text-xl sm:text-2xl font-bold text-blue-100">{currencySymbol}</span>
+              <span className="text-[11px] font-mono font-bold px-1.5 py-0.5 rounded bg-white/15 text-blue-100 self-center">
+                {activeCurrencyCode}
+              </span>
             </div>
 
             {!isSuperadmin && onAddPoint && (
@@ -91,10 +108,10 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
                   onAddPoint();
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/20 hover:bg-white/30 active:scale-[0.98] border border-white/30 text-white text-xs font-bold shadow-sm backdrop-blur-xs transition cursor-pointer"
-                title="Подключить ещё одну точку к профилю"
+                title={t.dashboard.addPointTitle}
               >
                 <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                <span>Добавить точку</span>
+                <span>{t.dashboard.addPointBtn}</span>
               </button>
             )}
           </div>
@@ -107,8 +124,8 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
                   <Store className="w-3 h-3" />
                   <span>
                     {activeFilterAccount
-                      ? `Точка: ${activeFilterAccount.workplace.name}`
-                      : `Сводка по всем точкам (${linkedAccounts.length})`}
+                      ? `${t.dashboard.pointPrefix} ${activeFilterAccount.workplace.name}`
+                      : `${t.dashboard.summaryAllPoints} (${linkedAccounts.length})`}
                   </span>
                 </span>
               </div>
@@ -125,7 +142,7 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
                       : 'bg-white/15 text-white/95 border-white/20 hover:bg-white/25'
                   }`}
                 >
-                  Все точки ({linkedAccounts.length})
+                  {t.dashboard.allPointsLabel} ({linkedAccounts.length})
                 </button>
 
                 {linkedAccounts.map((acc) => {
@@ -164,14 +181,9 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
                 <Clock className="w-4 h-4 text-white" />
               </div>
               <div>
-                <div className="text-[11px] text-blue-100 font-medium">Отработано:</div>
+                <div className="text-[11px] text-blue-100 font-medium">{t.dashboard.workedLabel}</div>
                 <div className="font-bold text-white text-sm">
-                  {stats.totalHours}{' '}
-                  {stats.totalHours === 1
-                    ? 'час'
-                    : stats.totalHours >= 2 && stats.totalHours <= 4
-                    ? 'часа'
-                    : 'часов'}
+                  {stats.totalHours} {hoursWord}
                 </div>
               </div>
             </div>
@@ -181,7 +193,7 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
                 <CalendarCheck className="w-4 h-4 text-white" />
               </div>
               <div>
-                <div className="text-[11px] text-blue-100 font-medium">Смен:</div>
+                <div className="text-[11px] text-blue-100 font-medium">{t.dashboard.shiftsCountLabel}</div>
                 <div className="font-bold text-white text-sm">{stats.shiftsCount}</div>
               </div>
             </div>
@@ -192,10 +204,10 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
             <div className="mt-3 text-[11px] text-blue-100/90 flex items-center justify-between bg-black/10 px-2.5 py-1.5 rounded-lg">
               <span className="flex items-center gap-1">
                 <TrendingUp className="w-3.5 h-3.5 text-emerald-300" />
-                Ср. смена: <b className="text-white font-semibold">{avgPerShift.toLocaleString('ru-RU')} ₽</b>
+                {t.dashboard.avgShiftLabel} <b className="text-white font-semibold">{avgPerShift.toLocaleString(locale)} {currencySymbol}</b>
               </span>
               <span>
-                Ср. час: <b className="text-white font-semibold">{avgPerHour.toLocaleString('ru-RU')} ₽</b>
+                {t.dashboard.avgPerHourLabel} <b className="text-white font-semibold">{avgPerHour.toLocaleString(locale)} {currencySymbol}</b>
               </span>
             </div>
           )}
@@ -207,35 +219,35 @@ export const FinancialDashboard: React.FC<FinancialDashboardProps> = ({
               (stats.tipsTotal ?? 0) > 0) && (
               <div className="mt-3 pt-2.5 border-t border-white/20 text-[11px] space-y-1">
                 <div className="text-[10px] uppercase font-bold text-blue-200 tracking-wider">
-                  Структура начислений:
+                  {t.dashboard.breakdownHeading}
                 </div>
                 <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
                   {(stats.baseEarned ?? 0) > 0 && (
                     <div className="bg-black/15 px-2 py-1 rounded flex justify-between">
-                      <span className="text-blue-100 font-sans">Оклад/часы:</span>
-                      <span className="font-bold">{(stats.baseEarned ?? 0).toLocaleString('ru-RU')} ₽</span>
+                      <span className="text-blue-100 font-sans">{t.dashboard.baseBreakdown}</span>
+                      <span className="font-bold">{(stats.baseEarned ?? 0).toLocaleString(locale)} {currencySymbol}</span>
                     </div>
                   )}
                   {(stats.personalPercentEarned ?? 0) > 0 && (
                     <div className="bg-black/15 px-2 py-1 rounded flex justify-between text-emerald-200">
-                      <span className="font-sans">Личный %:</span>
+                      <span className="font-sans">{t.dashboard.personalBreakdown}</span>
                       <span className="font-bold">
-                        +{(stats.personalPercentEarned ?? 0).toLocaleString('ru-RU')} ₽
+                        +{(stats.personalPercentEarned ?? 0).toLocaleString(locale)} {currencySymbol}
                       </span>
                     </div>
                   )}
                   {(stats.sharedPercentEarned ?? 0) > 0 && (
                     <div className="bg-black/15 px-2 py-1 rounded flex justify-between text-cyan-200">
-                      <span className="font-sans">% от точки:</span>
+                      <span className="font-sans">{t.dashboard.sharedBreakdown}</span>
                       <span className="font-bold">
-                        +{(stats.sharedPercentEarned ?? 0).toLocaleString('ru-RU')} ₽
+                        +{(stats.sharedPercentEarned ?? 0).toLocaleString(locale)} {currencySymbol}
                       </span>
                     </div>
                   )}
                   {(stats.tipsTotal ?? 0) > 0 && (
                     <div className="bg-black/15 px-2 py-1 rounded flex justify-between text-amber-200">
-                      <span className="font-sans">Чаевые:</span>
-                      <span className="font-bold">+{(stats.tipsTotal ?? 0).toLocaleString('ru-RU')} ₽</span>
+                      <span className="font-sans">{t.dashboard.tipsBreakdown}</span>
+                      <span className="font-bold">+{(stats.tipsTotal ?? 0).toLocaleString(locale)} {currencySymbol}</span>
                     </div>
                   )}
                 </div>

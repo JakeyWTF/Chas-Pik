@@ -18,6 +18,9 @@ import {
 import { User, LinkedPointAccount } from '../types';
 import { triggerHaptic, getTelegramUser, getTelegramFullName, TelegramWebAppUser } from '../lib/telegram';
 import { BrandLogo } from './BrandLogo';
+import { LanguageSwitcher } from './LanguageSwitcher';
+import { useLanguage } from '../contexts/LanguageContext';
+import { getCurrencySymbol } from '../lib/currency';
 import confetti from 'canvas-confetti';
 import {
   createPointInSupabase,
@@ -27,7 +30,7 @@ import {
   fetchUserAccountsByTelegramId,
   linkTelegramToExistingAccountInSupabase,
   fetchLinkedAccountsForUser,
-  DUPLICATE_USERNAME_MESSAGE,
+  getDuplicateUsernameMessage,
   isDuplicateUsernameError,
   validatePasswordStrength,
 } from '../services/supabaseService';
@@ -36,7 +39,7 @@ interface StartScreenProps {
   tgId: string;
   onSuccess: (workplace: any, user: User) => void;
   onAccountsResolved?: (accounts: LinkedPointAccount[], selected: LinkedPointAccount) => void;
-  onSuperadminLogin?: () => void;
+  onSuperadminLogin?: (adminUser?: User) => void;
   initialForm?: 'none' | 'create' | 'join' | 'login';
   onCancel?: () => void;
 }
@@ -55,6 +58,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   initialForm = 'none',
   onCancel,
 }) => {
+  const { t } = useLanguage();
   const [activeForm, setActiveForm] = useState<'none' | 'create' | 'join' | 'login'>(initialForm);
 
   // Sub-mode for login: 'direct' (by login + password) or 'point_team' (by point code + select user from Supabase)
@@ -161,7 +165,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
     setTgNotice('');
     const tg = getTelegramUser();
     if (!tg?.id) {
-      setError('Данные Telegram не обнаружены. Откройте мини-приложение внутри Telegram.');
+      setError(t.auth.telegramRequiredError);
       triggerHaptic('error');
       return;
     }
@@ -179,7 +183,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
       tg_username: tg.username,
       tg_name: fullName,
     });
-    setTgNotice(`Telegram привязан: ${fullName || '@' + tg.username || tg.id} (ID ${tg.id})`);
+    setTgNotice(`${t.auth.telegramLinkedNoticePrefix} ${fullName || '@' + tg.username || tg.id} (ID ${tg.id})`);
   };
 
   const handleFillTelegramForJoin = () => {
@@ -187,7 +191,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
     setTgNotice('');
     const tg = getTelegramUser();
     if (!tg?.id) {
-      setError('Данные Telegram не обнаружены. Откройте мини-приложение внутри Telegram.');
+      setError(t.auth.telegramRequiredError);
       triggerHaptic('error');
       return;
     }
@@ -205,7 +209,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
       tg_username: tg.username,
       tg_name: fullName,
     });
-    setTgNotice(`Telegram привязан: ${fullName || '@' + tg.username || tg.id} (ID ${tg.id})`);
+    setTgNotice(`${t.auth.telegramLinkedNoticePrefix} ${fullName || '@' + tg.username || tg.id} (ID ${tg.id})`);
   };
 
   // Sign in via Telegram WebApp (reads id/name/username, searches Supabase by telegram_id)
@@ -217,7 +221,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
 
     const tg = getTelegramUser();
     if (!tg?.id) {
-      setError('Не удалось получить данные Telegram. Откройте приложение в Telegram или войдите по логину и паролю.');
+      setError(t.auth.telegramUserUnavailableError);
       triggerHaptic('error');
       return;
     }
@@ -241,7 +245,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
         setBindPassword('');
       }
     } catch (err: any) {
-      setError(err.message || 'Ошибка авторизации через Telegram');
+      setError(err.message || t.auth.telegramAuthError);
       triggerHaptic('error');
     } finally {
       setIsLoading(false);
@@ -271,7 +275,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
         setMultiPointChoices(accounts);
       }
     } catch (err: any) {
-      setError(err.message || 'Не удалось привязать Telegram к профилю');
+      setError(err.message || t.auth.telegramLinkError);
       triggerHaptic('error');
     } finally {
       setIsLoading(false);
@@ -303,7 +307,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
       setCreateTgLink(linkInfo);
     }
 
-    setTgNotice(`Telegram будет привязан: ${fullName || '@' + telegramUnlinkedUser.username || telegramUnlinkedUser.id}`);
+    setTgNotice(`${t.auth.telegramWillBindPrefix} ${fullName || '@' + telegramUnlinkedUser.username || telegramUnlinkedUser.id}`);
     setTelegramUnlinkedUser(null);
     setError('');
     setActiveForm(target);
@@ -316,17 +320,17 @@ export const StartScreen: React.FC<StartScreenProps> = ({
 
     const trimmedUsername = createUsername.trim();
     if (!trimmedUsername) {
-      setError('Введите личный логин (обязательно)');
+      setError(t.auth.enterPersonalLoginRequired);
       return;
     }
     if (!validateLatinUsername(trimmedUsername)) {
-      setError('Логин должен быть на латинице (например: vlad_bar)');
+      setError(t.auth.latinLoginInvalidCreate);
       return;
     }
 
     const passValidation = validatePasswordStrength(createPassword);
     if (!passValidation.isValid) {
-      setError(passValidation.message || 'Пароль должен содержать от 6 символов, буквы и цифры');
+      setError(passValidation.message || t.auth.passwordRuleHint);
       triggerHaptic('error');
       return;
     }
@@ -341,7 +345,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
         user_name: createUserName.trim(),
         username: trimmedUsername,
         password: createPassword.trim(),
-        role_title: createRoleTitle.trim() || 'Сотрудник',
+        role_title: createRoleTitle.trim() || t.common.employee,
         hourly_rate: Number(createHourlyRate) || 350,
         tg_id: createTgLink?.telegram_id || tgId || trimmedUsername,
         telegram_id: createTgLink?.telegram_id,
@@ -379,9 +383,9 @@ export const StartScreen: React.FC<StartScreenProps> = ({
       setPendingAccounts(allAccounts);
     } catch (err: any) {
       if (isDuplicateUsernameError(err)) {
-        setError(DUPLICATE_USERNAME_MESSAGE);
+        setError(getDuplicateUsernameMessage());
       } else {
-        setError(err.message || 'Не удалось создать заведение в Supabase');
+        setError(err.message || t.auth.createPointErrorFallback);
       }
       triggerHaptic('error');
     } finally {
@@ -400,19 +404,19 @@ export const StartScreen: React.FC<StartScreenProps> = ({
     const cleanPassword = joinPassword.trim() || cleanPin;
 
     if (!cleanCode) {
-      setError('Введите код точки');
+      setError(t.errors.enterPointCode);
       return;
     }
     if (!cleanPin) {
-      setError('Введите ПИН-код точки');
+      setError(t.errors.enterPointPin);
       return;
     }
     if (!cleanUsername) {
-      setError('Введите личный логин (обязательно)');
+      setError(t.auth.enterPersonalLoginRequired);
       return;
     }
     if (!validateLatinUsername(cleanUsername)) {
-      setError('Логин должен быть на латинице (например: maria_bar)');
+      setError(t.auth.latinLoginInvalidJoin);
       return;
     }
 
@@ -426,7 +430,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
         username: cleanUsername,
         password: cleanPassword,
         user_name: joinUserName.trim() || cleanUsername,
-        role_title: joinRoleTitle.trim() || 'Сотрудник',
+        role_title: joinRoleTitle.trim() || t.common.employee,
         hourly_rate: Number(joinHourlyRate) || 350,
         tg_id: joinTgLink?.telegram_id || tgId || cleanUsername,
         telegram_id: joinTgLink?.telegram_id,
@@ -448,9 +452,9 @@ export const StartScreen: React.FC<StartScreenProps> = ({
       finishAuth(allAccounts, currentAccount);
     } catch (err: any) {
       if (isDuplicateUsernameError(err)) {
-        setError(DUPLICATE_USERNAME_MESSAGE);
+        setError(getDuplicateUsernameMessage());
       } else {
-        setError(err.message || 'Неверный код точки, логин или пароль');
+        setError(err.message || t.auth.joinLoginFailedFallback);
       }
       triggerHaptic('error');
     } finally {
@@ -466,36 +470,8 @@ export const StartScreen: React.FC<StartScreenProps> = ({
     const cleanUser = loginUsername.trim();
     const cleanPass = loginPassword.trim();
 
-    // 1. Superadmin mode check (admin / Start-153)
-    if (cleanUser.toLowerCase() === 'admin' && cleanPass === 'Start-153') {
-      triggerHaptic('success');
-      sessionStorage.removeItem('chaspik_manual_logout');
-      localStorage.setItem('chaspik_is_superadmin', 'true');
-      localStorage.setItem('chaspik_tg_id', 'superadmin');
-      if (onSuperadminLogin) {
-        onSuperadminLogin();
-      } else {
-        const superadminUser: User = {
-          id: 'superadmin',
-          tg_id: 'superadmin',
-          username: 'admin',
-          name: 'Суперадминистратор',
-          role: 'admin',
-          role_title: 'Суперадмин',
-          default_rate_type: 'hourly',
-          hourly_rate: 0,
-          shift_flat_rate: 0,
-          sales_percent: 0,
-          schedule_mode: 'weekly',
-          fixed_pattern: '2/2',
-          created_at: new Date().toISOString(),
-          is_superadmin: true,
-          workplace_name: 'Все точки',
-          workplace_code: 'ALL',
-          workplace_id: 'superadmin',
-        };
-        onSuccess({ id: 'superadmin', code: 'ALL', name: 'Все точки' }, superadminUser);
-      }
+    if (!cleanUser || !cleanPass) {
+      setError(t.auth.enterLoginAndPasswordError);
       return;
     }
 
@@ -509,11 +485,13 @@ export const StartScreen: React.FC<StartScreenProps> = ({
       );
 
       triggerHaptic('success');
-      if (user.is_superadmin) {
+      if (user.is_superadmin && user.username?.toLowerCase() === 'admin') {
         sessionStorage.removeItem('chaspik_manual_logout');
         localStorage.setItem('chaspik_is_superadmin', 'true');
+        localStorage.setItem('chaspik_superadmin_user_id', user.id);
+        localStorage.setItem('chaspik_tg_id', 'superadmin');
         if (onSuperadminLogin) {
-          onSuperadminLogin();
+          onSuperadminLogin(user);
           return;
         }
       }
@@ -527,7 +505,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
         finishAuth(resolvedAccounts, resolvedAccounts[0]);
       }
     } catch (err: any) {
-      setError(err.message || 'Ошибка входа в профиль');
+      setError(err.message || t.auth.profileLoginFailedFallback);
       triggerHaptic('error');
     } finally {
       setIsLoading(false);
@@ -539,7 +517,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
     if (e) e.preventDefault();
     const code = lookupPointCode.trim().toUpperCase();
     if (!code) {
-      setError('Введите код заведения');
+      setError(t.auth.enterVenueCodeError);
       return;
     }
     setError('');
@@ -552,11 +530,11 @@ export const StartScreen: React.FC<StartScreenProps> = ({
       const members = await fetchTeamMembersFromSupabase(code);
       setPointEmployees(members);
       if (members.length === 0) {
-        setError('Сотрудники для этой точки не найдены. Проверьте правильность кода.');
+        setError(t.auth.employeesNotFoundError);
       }
     } catch (err: any) {
       console.error(err);
-      setError(err.message || 'Ошибка поиска сотрудников');
+      setError(err.message || t.auth.searchEmployeesErrorFallback);
       triggerHaptic('error');
     } finally {
       setIsSearchingPoint(false);
@@ -568,7 +546,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
     e.preventDefault();
     if (!selectedEmployee) return;
     if (!employeePassword.trim()) {
-      setError('Введите ваш личный пароль');
+      setError(t.auth.enterPasswordError);
       return;
     }
 
@@ -588,7 +566,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
         allAccounts && allAccounts.length > 0 ? allAccounts : [currentAccount];
       finishAuth(accounts, currentAccount);
     } catch (err: any) {
-      setError(err.message || 'Неверный пароль');
+      setError(err.message || t.errors.wrongPassword);
       triggerHaptic('error');
     } finally {
       setIsLoading(false);
@@ -598,7 +576,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   const handleCopyCode = () => {
     if (!createdPoint) return;
     navigator.clipboard.writeText(
-      `Точка: ${createdPoint.name}\nКод для входа: ${createdPoint.code}\nПин-код точки: ${createdPoint.pin}`
+      `${t.auth.shareInviteCopyTemplatePoint} ${createdPoint.name}\n${t.auth.shareInviteCopyTemplateCode} ${createdPoint.code}\n${t.auth.shareInviteCopyTemplatePin} ${createdPoint.pin}`
     );
     setCopiedCode(true);
     triggerHaptic('light');
@@ -608,7 +586,10 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-neutral-950 flex flex-col justify-center items-center p-4">
       <div className="w-full max-w-md bg-white dark:bg-neutral-900 rounded-3xl p-6 shadow-2xl border border-gray-100 dark:border-neutral-800 text-gray-900 dark:text-gray-100 relative">
-        
+        <div className="flex justify-end mb-2">
+          <LanguageSwitcher variant="subtle" size="sm" />
+        </div>
+
         {/* Brand Logo & Slogan */}
         <div className="text-center mb-6">
           <div className="flex justify-center mb-2">
@@ -616,7 +597,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
           </div>
 
           <p className="text-xs text-gray-500 dark:text-gray-400 mt-2 max-w-xs mx-auto leading-relaxed">
-            Честный учет рабочих смен, прозрачный расчет зарплаты и график команды.
+            {t.auth.welcomeSubtitle}
           </p>
         </div>
 
@@ -626,7 +607,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-center">
               <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-2" />
               <h3 className="text-lg font-bold text-emerald-900 dark:text-emerald-200 font-sans">
-                Точка успешно создана!
+                {t.auth.pointCreatedBadge}
               </h3>
               <p className="text-xs text-emerald-700 dark:text-emerald-300 mt-1">
                 {createdPoint.name}
@@ -634,12 +615,12 @@ export const StartScreen: React.FC<StartScreenProps> = ({
 
               {/* Code Box */}
               <div className="my-3 p-3 bg-white dark:bg-neutral-900 rounded-xl border border-emerald-300 dark:border-emerald-700 flex flex-col items-center">
-                <span className="text-[10px] text-gray-400 uppercase font-semibold">Уникальный код точки:</span>
+                <span className="text-[10px] text-gray-400 uppercase font-semibold">{t.auth.uniquePointCodeTitle}</span>
                 <span className="text-2xl font-mono font-extrabold text-teal-600 dark:text-teal-400 tracking-wider">
                   {createdPoint.code}
                 </span>
                 <span className="text-xs text-gray-500 mt-1">
-                  Пин-код точки для коллег: <b className="font-mono text-gray-700 dark:text-gray-300">{createdPoint.pin}</b>
+                  {t.auth.pinCodeForColleaguesLabel} <b className="font-mono text-gray-700 dark:text-gray-300">{createdPoint.pin}</b>
                 </span>
               </div>
 
@@ -649,7 +630,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 className="w-full py-2.5 px-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition"
               >
                 <Copy className="w-4 h-4" />
-                <span>{copiedCode ? 'Данные скопированы!' : 'Скопировать код и пин для коллег'}</span>
+                <span>{copiedCode ? t.auth.dataCopiedBtn : t.auth.copyCodeAndPinBtn}</span>
               </button>
             </div>
 
@@ -669,7 +650,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               }}
               className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm shadow-lg shadow-emerald-500/25 transition flex items-center justify-center gap-1.5 cursor-pointer"
             >
-              <span>Перейти в приложение</span>
+              <span>{t.auth.enterAppBtn}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>
@@ -679,7 +660,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             {onCancel && (
               <div className="flex items-center justify-between pb-2 mb-1 border-b border-gray-100 dark:border-neutral-800">
                 <span className="text-xs font-bold text-gray-500 dark:text-gray-400">
-                  Добавить еще одну точку
+                  {t.auth.addAnotherPointHeader}
                 </span>
                 <button
                   type="button"
@@ -687,7 +668,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                   className="text-xs font-semibold text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 flex items-center gap-1 cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
-                  <span>Закрыть</span>
+                  <span>{t.common.close}</span>
                 </button>
               </div>
             )}
@@ -700,20 +681,20 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               }}
               className="w-full p-4 rounded-2xl border-2 border-orange-500/30 hover:border-orange-500 bg-orange-50/50 dark:bg-orange-950/20 text-left transition group active:scale-[0.99] flex items-center justify-between cursor-pointer"
             >
-              <div className="flex items-center gap-3.5">
-                <div className="w-11 h-11 rounded-xl bg-orange-500 text-white flex items-center justify-center shadow-md shadow-orange-500/30">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-11 h-11 rounded-xl bg-orange-500 text-white flex items-center justify-center shadow-md shadow-orange-500/30 flex-shrink-0">
                   <PlusCircle className="w-6 h-6" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="text-base font-extrabold text-gray-900 dark:text-white font-sans group-hover:text-orange-500 transition">
-                    Создать новую точку
+                    {t.auth.createPointCardTitle}
                   </div>
                   <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                    Первичная регистрация заведения
+                    {t.auth.createPointCardSub}
                   </div>
                 </div>
               </div>
-              <ArrowRight className="w-5 h-5 text-gray-400 group-hover:text-orange-500 group-hover:translate-x-1 transition" />
+              <ArrowRight className="w-5 h-5 text-gray-400 group-hover:text-orange-500 group-hover:translate-x-1 transition flex-shrink-0" />
             </button>
 
             {/* Action 2: Join by Point Code */}
@@ -725,20 +706,20 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               }}
               className="w-full p-4 rounded-2xl border-2 border-teal-500/30 hover:border-teal-500 bg-teal-50/50 dark:bg-teal-950/20 text-left transition group active:scale-[0.99] flex items-center justify-between cursor-pointer"
             >
-              <div className="flex items-center gap-3.5">
-                <div className="w-11 h-11 rounded-xl bg-teal-600 text-white flex items-center justify-center shadow-md shadow-teal-600/30">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-11 h-11 rounded-xl bg-teal-600 text-white flex items-center justify-center shadow-md shadow-teal-600/30 flex-shrink-0">
                   <LogIn className="w-6 h-6" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="text-base font-extrabold text-gray-900 dark:text-white font-sans group-hover:text-teal-500 transition">
-                    Войти по коду точки
+                    {t.auth.joinPointCardTitle}
                   </div>
                   <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                    Подключение нового сотрудника
+                    {t.auth.joinPointCardSub}
                   </div>
                 </div>
               </div>
-              <ArrowRight className="w-5 h-5 text-gray-400 group-hover:text-teal-500 group-hover:translate-x-1 transition" />
+              <ArrowRight className="w-5 h-5 text-gray-400 group-hover:text-teal-500 group-hover:translate-x-1 transition flex-shrink-0" />
             </button>
 
             {/* Action 3: Profile Login / Already Have Account */}
@@ -752,20 +733,20 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               }}
               className="w-full p-4 rounded-2xl border-2 border-blue-500/30 hover:border-blue-500 bg-blue-50/50 dark:bg-blue-950/20 text-left transition group active:scale-[0.99] flex items-center justify-between cursor-pointer"
             >
-              <div className="flex items-center gap-3.5">
-                <div className="w-11 h-11 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-md shadow-blue-600/30">
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-11 h-11 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-md shadow-blue-600/30 flex-shrink-0">
                   <KeyRound className="w-6 h-6" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="text-base font-extrabold text-gray-900 dark:text-white font-sans group-hover:text-blue-500 transition flex items-center gap-1.5">
-                    <span>🔑 Войти в личный профиль</span>
+                    <span>🔑 {t.auth.loginProfileCardTitle}</span>
                   </div>
                   <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                    По логину и паролю или через код точки
+                    {t.auth.loginProfileCardSub}
                   </div>
                 </div>
               </div>
-              <ArrowRight className="w-5 h-5 text-gray-400 group-hover:text-blue-500 group-hover:translate-x-1 transition" />
+              <ArrowRight className="w-5 h-5 text-gray-400 group-hover:text-blue-500 group-hover:translate-x-1 transition flex-shrink-0" />
             </button>
           </div>
         ) : activeForm === 'login' ? (
@@ -774,7 +755,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             <div className="flex items-center justify-between mb-4 pb-2 border-b border-gray-100 dark:border-neutral-800">
               <h3 className="text-base font-extrabold font-sans flex items-center gap-2">
                 <KeyRound className="w-5 h-5 text-blue-500" />
-                <span>Вход в личный профиль</span>
+                <span>{t.auth.loginTitle}</span>
               </h3>
               <button
                 type="button"
@@ -787,7 +768,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 }}
                 className="text-xs font-semibold text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 cursor-pointer"
               >
-                Назад
+                {t.common.back}
               </button>
             </div>
 
@@ -802,10 +783,10 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               <div className="space-y-3 animate-in fade-in duration-200">
                 <div className="p-3 rounded-2xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/60">
                   <div className="text-xs font-extrabold text-sky-900 dark:text-sky-200">
-                    Найдено несколько точек ({multiPointChoices.length})
+                    {t.auth.foundMultiplePointsPrefix} ({multiPointChoices.length})
                   </div>
                   <div className="text-[11px] text-sky-700 dark:text-sky-300 mt-0.5">
-                    Выберите заведение для входа. Вы сможете переключаться между ними в шапке приложения.
+                    {t.auth.foundMultiplePointsHint}
                   </div>
                 </div>
 
@@ -844,7 +825,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                   }}
                   className="w-full py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 text-xs font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-neutral-800 transition cursor-pointer"
                 >
-                  Вернуться ко входу
+                  {t.auth.backToLoginBtn}
                 </button>
               </div>
             ) : telegramUnlinkedUser ? (
@@ -857,7 +838,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                     </div>
                     <div>
                       <div className="text-xs font-extrabold text-gray-900 dark:text-white">
-                        {getTelegramFullName(telegramUnlinkedUser) || 'Пользователь Telegram'}
+                        {getTelegramFullName(telegramUnlinkedUser) || t.auth.telegramUserFallback}
                       </div>
                       <div className="text-[10px] font-mono text-sky-700 dark:text-sky-300">
                         {telegramUnlinkedUser.username ? `@${telegramUnlinkedUser.username} • ` : ''}
@@ -866,7 +847,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                     </div>
                   </div>
                   <p className="text-[11px] text-sky-800 dark:text-sky-200 mt-2 leading-relaxed">
-                    Этот Telegram ещё не привязан к профилю. Привяжите его к существующему аккаунту или создайте новый.
+                    {t.auth.telegramUnlinkedFoundBody}
                   </p>
                 </div>
 
@@ -882,12 +863,12 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                       className="w-full py-3 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md shadow-blue-500/20 flex items-center justify-center gap-2 transition cursor-pointer"
                     >
                       <KeyRound className="w-4 h-4" />
-                      <span>Привязать к существующему аккаунту</span>
+                      <span>{t.auth.linkExistingProfileBtn}</span>
                     </button>
 
                     <div className="p-3 rounded-2xl bg-gray-50 dark:bg-neutral-800/70 border border-gray-200 dark:border-neutral-700 space-y-2">
                       <div className="text-[11px] font-bold text-gray-600 dark:text-gray-300 text-center">
-                        Или создать новый аккаунт с привязкой Telegram:
+                        {t.auth.linkAccountChoiceHint}
                       </div>
                       <div className="grid grid-cols-2 gap-2">
                         <button
@@ -896,7 +877,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                           className="py-2.5 px-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-[11px] flex items-center justify-center gap-1 transition cursor-pointer"
                         >
                           <LogIn className="w-3.5 h-3.5" />
-                          <span>По коду точки</span>
+                          <span>{t.auth.byPointCodeBtn}</span>
                         </button>
                         <button
                           type="button"
@@ -904,7 +885,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                           className="py-2.5 px-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-[11px] flex items-center justify-center gap-1 transition cursor-pointer"
                         >
                           <PlusCircle className="w-3.5 h-3.5" />
-                          <span>Создать точку</span>
+                          <span>{t.auth.createPointBtn}</span>
                         </button>
                       </div>
                     </div>
@@ -917,19 +898,19 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                       }}
                       className="w-full py-2 text-xs font-semibold text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 cursor-pointer"
                     >
-                      Отмена
+                      {t.common.cancel}
                     </button>
                   </div>
                 ) : (
                   <form onSubmit={handleLinkTelegramToExisting} className="space-y-3">
                     <div>
                       <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                        Существующий логин:
+                        {t.auth.existingLoginLabel}
                       </label>
                       <input
                         type="text"
                         required
-                        placeholder="например: vlad_bar"
+                        placeholder={t.auth.loginPlaceholder}
                         value={bindUsername}
                         onChange={(e) => setBindUsername(e.target.value)}
                         className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm font-semibold font-mono focus:ring-2 focus:ring-blue-500 outline-none text-gray-900 dark:text-white"
@@ -938,7 +919,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
 
                     <div>
                       <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                        Пароль от профиля:
+                        {t.auth.profilePasswordLabel}
                       </label>
                       <div className="relative">
                         <input
@@ -968,7 +949,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                         }}
                         className="w-1/3 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 text-xs font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-neutral-800 transition cursor-pointer"
                       >
-                        Назад
+                        {t.common.back}
                       </button>
                       <button
                         type="submit"
@@ -976,7 +957,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                         className="w-2/3 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-white font-extrabold text-xs shadow-md shadow-sky-500/25 flex items-center justify-center gap-1.5 transition cursor-pointer"
                       >
                         <TelegramIcon className="w-4 h-4" />
-                        <span>{isLoading ? 'Привязка...' : 'Привязать и войти'}</span>
+                        <span>{isLoading ? t.auth.bindingBtn : t.auth.linkAndLoginBtn}</span>
                       </button>
                     </div>
                   </form>
@@ -992,13 +973,13 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                   className="w-full py-3 px-4 mb-3 rounded-2xl bg-[#229ED9] hover:bg-[#1d8ec4] active:scale-[0.99] text-white font-extrabold text-sm shadow-md shadow-sky-500/25 transition flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <TelegramIcon className="w-4 h-4" />
-                  <span>{isLoading ? 'Поиск профиля...' : 'Войти через Telegram'}</span>
+                  <span>{isLoading ? t.auth.searchingProfileBtn : t.auth.telegramLoginBtn}</span>
                 </button>
 
                 <div className="relative flex items-center justify-center my-3">
                   <div className="border-t border-gray-200 dark:border-neutral-800 w-full" />
                   <span className="bg-white dark:bg-neutral-900 px-2.5 text-[10px] font-bold uppercase text-gray-400">
-                    или
+                    {t.common.or}
                   </span>
                   <div className="border-t border-gray-200 dark:border-neutral-800 w-full" />
                 </div>
@@ -1020,7 +1001,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                     }`}
                   >
                     <KeyRound className="w-3.5 h-3.5" />
-                    <span>По логину и паролю</span>
+                    <span>{t.auth.loginModeDirect}</span>
                   </button>
                   <button
                     type="button"
@@ -1037,7 +1018,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                     }`}
                   >
                     <Building2 className="w-3.5 h-3.5" />
-                    <span>Сотрудники точки</span>
+                    <span>{t.auth.teamLookupTab}</span>
                   </button>
                 </div>
 
@@ -1046,12 +1027,12 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               <form onSubmit={handleProfileLoginSubmit} className="space-y-3.5">
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                    Личный логин (латиницей):
+                    {t.auth.personalLoginLatinLabel}
                   </label>
                   <input
                     type="text"
                     required
-                    placeholder="например: vlad_bar"
+                    placeholder={t.auth.loginPlaceholder}
                     value={loginUsername}
                     onChange={(e) => setLoginUsername(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm font-semibold focus:ring-2 focus:ring-blue-500 outline-none text-gray-900 dark:text-white font-mono"
@@ -1060,7 +1041,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
 
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                    Личный пароль:
+                    {t.auth.personalPasswordSimpleLabel}
                   </label>
                   <div className="relative">
                     <input
@@ -1075,7 +1056,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                       type="button"
                       onClick={() => setShowLoginPassword(!showLoginPassword)}
                       className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition p-0.5 cursor-pointer"
-                      title={showLoginPassword ? 'Скрыть пароль' : 'Показать пароль'}
+                      title={showLoginPassword ? t.auth.hidePasswordTitle : t.auth.showPasswordTitle}
                     >
                       {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
@@ -1088,7 +1069,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                   className="w-full py-3.5 mt-2 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-extrabold text-sm shadow-lg shadow-blue-500/25 transition cursor-pointer flex items-center justify-center gap-2"
                 >
                   <KeyRound className="w-4 h-4" />
-                  <span>{isLoading ? 'Проверка...' : 'Войти в профиль'}</span>
+                  <span>{isLoading ? t.auth.checkingBtn : t.auth.loginSubmitBtn}</span>
                 </button>
               </form>
             ) : (
@@ -1098,13 +1079,13 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                   <div className="space-y-3">
                     <form onSubmit={handleSearchPointEmployees} className="space-y-2">
                       <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">
-                        Код вашего заведения / точки:
+                        {t.auth.pointCodeFieldLabel}
                       </label>
                       <div className="flex gap-2">
                         <input
                           type="text"
                           required
-                          placeholder="например: POINT-927"
+                          placeholder={t.auth.pointCodeFieldPlaceholder}
                           value={lookupPointCode}
                           onChange={(e) => setLookupPointCode(e.target.value.toUpperCase())}
                           className="flex-1 px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm font-mono font-bold tracking-wider uppercase focus:ring-2 focus:ring-teal-500 outline-none text-gray-900 dark:text-white"
@@ -1115,11 +1096,11 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                           className="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shadow-md shadow-teal-600/20"
                         >
                           <Search className="w-3.5 h-3.5" />
-                          <span>{isSearchingPoint ? 'Поиск...' : 'Найти'}</span>
+                          <span>{isSearchingPoint ? t.auth.searchingBtn : t.auth.searchBtn}</span>
                         </button>
                       </div>
                       <span className="text-[11px] text-gray-400 block">
-                        Список сотрудников запрашивается напрямую из базы заведения
+                        {t.auth.employeesFetchedHint}
                       </span>
                     </form>
 
@@ -1128,10 +1109,10 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                       <div className="mt-4 pt-3 border-t border-gray-100 dark:border-neutral-800">
                         <div className="flex items-center justify-between mb-2">
                           <span className="text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                            Сотрудники точки ({pointEmployees.length}):
+                            {t.auth.pointEmployeesPrefix} ({pointEmployees.length}):
                           </span>
                           <span className="text-[10px] text-teal-600 dark:text-teal-400 font-medium">
-                            Выберите свой профиль
+                            {t.auth.pickYourProfileHint}
                           </span>
                         </div>
 
@@ -1169,7 +1150,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                               </div>
 
                               <span className="text-xs font-bold text-teal-600 dark:text-teal-400 group-hover:translate-x-0.5 transition">
-                                Выбрать →
+                                {t.auth.pickActionBtn}
                               </span>
                             </button>
                           ))}
@@ -1204,14 +1185,14 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                         }}
                         className="text-[11px] font-bold text-gray-500 hover:text-gray-800 dark:hover:text-gray-200 px-2 py-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 transition"
                       >
-                        Сменить
+                        {t.auth.changeActionBtn}
                       </button>
                     </div>
 
                     <div>
                       <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center gap-1.5">
                         <Lock className="w-3.5 h-3.5 text-teal-500" />
-                        <span>Введите ваш личный пароль:</span>
+                        <span>{t.auth.enterPersonalPasswordLabel}</span>
                       </label>
                       <div className="relative">
                         <input
@@ -1230,7 +1211,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                           type="button"
                           onClick={() => setShowEmployeePassword(!showEmployeePassword)}
                           className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition p-0.5 cursor-pointer"
-                          title={showEmployeePassword ? 'Скрыть пароль' : 'Показать пароль'}
+                          title={showEmployeePassword ? t.auth.hidePasswordTitle : t.auth.showPasswordTitle}
                         >
                           {showEmployeePassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                         </button>
@@ -1247,7 +1228,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                         }}
                         className="w-1/3 py-3 rounded-xl border border-gray-200 dark:border-neutral-700 text-gray-600 dark:text-gray-300 text-xs font-bold hover:bg-gray-100 dark:hover:bg-neutral-800 transition cursor-pointer"
                       >
-                        Назад
+                        {t.common.back}
                       </button>
                       <button
                         type="submit"
@@ -1255,7 +1236,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                         className="w-2/3 py-3 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-extrabold text-sm shadow-md shadow-teal-600/25 transition cursor-pointer flex items-center justify-center gap-1.5"
                       >
                         <KeyRound className="w-4 h-4" />
-                        <span>{isLoading ? 'Проверка...' : 'Войти в профиль'}</span>
+                        <span>{isLoading ? t.auth.checkingBtn : t.auth.loginSubmitBtn}</span>
                       </button>
                     </div>
                   </form>
@@ -1271,7 +1252,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             <div className="flex items-center justify-between mb-4 pb-2 border-b border-gray-100 dark:border-neutral-800">
               <h3 className="text-base font-extrabold font-sans flex items-center gap-2">
                 <PlusCircle className="w-5 h-5 text-orange-500" />
-                <span>Создание новой точки</span>
+                <span>{t.auth.createPointTitle}</span>
               </h3>
               <button
                 type="button"
@@ -1282,7 +1263,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 }}
                 className="text-xs font-semibold text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 cursor-pointer"
               >
-                Назад
+                {t.common.back}
               </button>
             </div>
 
@@ -1306,8 +1287,8 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 <TelegramIcon className="w-4 h-4" />
                 <span>
                   {createTgLink
-                    ? `Привязан Telegram (ID: ${createTgLink.telegram_id})`
-                    : 'Заполнить и привязать через Telegram'}
+                    ? `${t.auth.telegramLinkedIdPrefix} ${createTgLink.telegram_id})`
+                    : t.auth.fillAndLinkTelegram}
                 </span>
               </button>
               {tgNotice && createTgLink && (
@@ -1320,12 +1301,12 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             <form onSubmit={handleCreateSubmit} className="space-y-3.5">
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Название заведения:
+                  {t.auth.workplaceNameLabel}
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="например: Бар «Мята»"
+                  placeholder={t.auth.workplaceNamePlaceholder}
                   value={createPointName}
                   onChange={(e) => setCreatePointName(e.target.value)}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm focus:ring-2 focus:ring-orange-500 outline-none text-gray-900 dark:text-white"
@@ -1333,9 +1314,9 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center justify-between">
-                  <span>Пин-код точки (4 цифры):</span>
-                  <span className="text-[10px] text-gray-400">для подключения коллег</span>
+                <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center justify-between gap-2">
+                  <span>{t.auth.pinHint4Digits}:</span>
+                  <span className="text-[10px] text-gray-400">{t.auth.forColleaguesHint}</span>
                 </label>
                 <input
                   type="password"
@@ -1350,26 +1331,26 @@ export const StartScreen: React.FC<StartScreenProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Личный логин <span className="text-rose-500">*</span> (обязательно, латиницей):
+                  {t.auth.loginFieldLabel} <span className="text-rose-500">*</span> {t.auth.requiredLatinHint}:
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="например: vlad_bar"
+                  placeholder={t.auth.loginPlaceholder}
                   value={createUsername}
                   onChange={(e) => {
                     setCreateUsername(e.target.value);
                     if (error) setError('');
                   }}
                   className={`w-full px-3.5 py-2.5 rounded-xl border ${
-                    error === DUPLICATE_USERNAME_MESSAGE
+                    error === getDuplicateUsernameMessage()
                       ? 'border-rose-500 ring-2 ring-rose-500/20'
                       : 'border-gray-200 dark:border-neutral-700'
                   } bg-gray-50 dark:bg-neutral-800 text-sm font-semibold focus:ring-2 focus:ring-orange-500 outline-none text-gray-900 dark:text-white font-mono`}
                 />
-                {error === DUPLICATE_USERNAME_MESSAGE && (
+                {error === getDuplicateUsernameMessage() && (
                   <span className="text-[11px] text-rose-500 dark:text-rose-400 font-medium mt-1 block">
-                    Сотрудник с таким логином уже существует. Пожалуйста, выберите другой логин
+                    {t.errors.duplicateUsername}
                   </span>
                 )}
               </div>
@@ -1377,14 +1358,14 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               {/* Personal Secure Password */}
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center justify-between">
-                  <span>Личный пароль <span className="text-rose-500">*</span>:</span>
-                  <span className="text-[10px] text-gray-400 font-normal">буквы и цифры, от 6 знаков</span>
+                  <span>{t.auth.passwordFieldLabel} <span className="text-rose-500">*</span>:</span>
+                  <span className="text-[10px] text-gray-400 font-normal">{t.auth.passwordRuleShortHint}</span>
                 </label>
                 <div className="relative">
                   <input
                     type={showCreatePassword ? 'text' : 'password'}
                     required
-                    placeholder="Придумайте надежный пароль"
+                    placeholder={t.auth.createReliablePasswordPlaceholder}
                     value={createPassword}
                     onChange={(e) => {
                       setCreatePassword(e.target.value);
@@ -1396,7 +1377,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                     type="button"
                     onClick={() => setShowCreatePassword(!showCreatePassword)}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition p-0.5 cursor-pointer"
-                    title={showCreatePassword ? 'Скрыть пароль' : 'Показать пароль'}
+                    title={showCreatePassword ? t.auth.hidePasswordTitle : t.auth.showPasswordTitle}
                   >
                     {showCreatePassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -1405,12 +1386,12 @@ export const StartScreen: React.FC<StartScreenProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Ваше имя в расписании:
+                  {t.auth.yourScheduleNameLabel}
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="например: Влад"
+                  placeholder={t.auth.yourNamePlaceholder}
                   value={createUserName}
                   onChange={(e) => setCreateUserName(e.target.value)}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm focus:ring-2 focus:ring-orange-500 outline-none text-gray-900 dark:text-white"
@@ -1420,11 +1401,11 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                    Должность:
+                    {t.auth.roleLabel}:
                   </label>
                   <input
                     type="text"
-                    placeholder="например: Бармен"
+                    placeholder={t.auth.rolePlaceholder}
                     value={createRoleTitle}
                     onChange={(e) => setCreateRoleTitle(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-xs font-semibold text-gray-900 dark:text-white"
@@ -1432,7 +1413,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                    Ставка (₽/ч):
+                    {t.auth.hourlyRateLabel} ({getCurrencySymbol(undefined)}{t.common.perHourShort}):
                   </label>
                   <input
                     type="number"
@@ -1449,7 +1430,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 disabled={isLoading}
                 className="w-full py-3.5 mt-2 rounded-2xl bg-orange-500 hover:bg-orange-600 active:scale-[0.99] text-white font-extrabold text-sm shadow-lg shadow-orange-500/25 transition cursor-pointer"
               >
-                {isLoading ? 'Создаем...' : 'Создать точку и получить код'}
+                {isLoading ? t.auth.creatingBtn : t.auth.createPointSubmitFull}
               </button>
             </form>
           </div>
@@ -1459,7 +1440,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             <div className="flex items-center justify-between mb-4 pb-2 border-b border-gray-100 dark:border-neutral-800">
               <h3 className="text-base font-extrabold font-sans flex items-center gap-2">
                 <LogIn className="w-5 h-5 text-teal-600" />
-                <span>Вход по коду точки</span>
+                <span>{t.auth.joinPointTitle}</span>
               </h3>
               <button
                 type="button"
@@ -1470,7 +1451,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 }}
                 className="text-xs font-semibold text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 cursor-pointer"
               >
-                Назад
+                {t.common.back}
               </button>
             </div>
 
@@ -1494,8 +1475,8 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 <TelegramIcon className="w-4 h-4" />
                 <span>
                   {joinTgLink
-                    ? `Привязан Telegram (ID: ${joinTgLink.telegram_id})`
-                    : 'Заполнить и привязать через Telegram'}
+                    ? `${t.auth.telegramLinkedIdPrefix} ${joinTgLink.telegram_id})`
+                    : t.auth.fillAndLinkTelegram}
                 </span>
               </button>
               {tgNotice && joinTgLink && (
@@ -1508,12 +1489,12 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             <form onSubmit={handleJoinSubmit} className="space-y-3.5">
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Код точки:
+                  {t.auth.pointCodeLabel}
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="Введите код точки"
+                  placeholder={t.auth.pointCodePlaceholder}
                   value={joinPointCode}
                   onChange={(e) => setJoinPointCode(e.target.value.toUpperCase())}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm font-mono font-bold tracking-wider uppercase focus:ring-2 focus:ring-teal-500 outline-none text-gray-900 dark:text-white"
@@ -1521,9 +1502,9 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center justify-between">
-                  <span>Пин-код заведения (4 цифры):</span>
-                  <span className="text-[10px] text-gray-400">от создателя точки</span>
+                <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center justify-between gap-2">
+                  <span>{t.auth.pointPinLabel}</span>
+                  <span className="text-[10px] text-gray-400">{t.auth.fromPointCreatorHint}</span>
                 </label>
                 <input
                   type="password"
@@ -1538,26 +1519,26 @@ export const StartScreen: React.FC<StartScreenProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Личный логин <span className="text-rose-500">*</span> (обязательно, латиницей):
+                  {t.auth.loginFieldLabel} <span className="text-rose-500">*</span> {t.auth.requiredLatinHint}:
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="например: maria_bar"
+                  placeholder={t.auth.loginPlaceholder}
                   value={joinUsername}
                   onChange={(e) => {
                     setJoinUsername(e.target.value);
                     if (error) setError('');
                   }}
                   className={`w-full px-3.5 py-2.5 rounded-xl border ${
-                    error === DUPLICATE_USERNAME_MESSAGE
+                    error === getDuplicateUsernameMessage()
                       ? 'border-rose-500 ring-2 ring-rose-500/20'
                       : 'border-gray-200 dark:border-neutral-700'
                   } bg-gray-50 dark:bg-neutral-800 text-sm font-semibold focus:ring-2 focus:ring-teal-500 outline-none text-gray-900 dark:text-white font-mono`}
                 />
-                {error === DUPLICATE_USERNAME_MESSAGE && (
+                {error === getDuplicateUsernameMessage() && (
                   <span className="text-[11px] text-rose-500 dark:text-rose-400 font-medium mt-1 block">
-                    Сотрудник с таким логином уже существует. Пожалуйста, выберите другой логин
+                    {t.errors.duplicateUsername}
                   </span>
                 )}
               </div>
@@ -1565,14 +1546,14 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               {/* Personal Secure Password */}
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center justify-between">
-                  <span>Личный пароль <span className="text-rose-500">*</span>:</span>
-                  <span className="text-[10px] text-gray-400 font-normal">буквы и цифры, от 6 знаков</span>
+                  <span>{t.auth.passwordFieldLabel} <span className="text-rose-500">*</span>:</span>
+                  <span className="text-[10px] text-gray-400 font-normal">{t.auth.passwordRuleShortHint}</span>
                 </label>
                 <div className="relative">
                   <input
                     type={showJoinPassword ? 'text' : 'password'}
                     required
-                    placeholder="Придумайте надежный пароль"
+                    placeholder={t.auth.createReliablePasswordPlaceholder}
                     value={joinPassword}
                     onChange={(e) => {
                       setJoinPassword(e.target.value);
@@ -1584,7 +1565,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                     type="button"
                     onClick={() => setShowJoinPassword(!showJoinPassword)}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition p-0.5 cursor-pointer"
-                    title={showJoinPassword ? 'Скрыть пароль' : 'Показать пароль'}
+                    title={showJoinPassword ? t.auth.hidePasswordTitle : t.auth.showPasswordTitle}
                   >
                     {showJoinPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -1593,12 +1574,12 @@ export const StartScreen: React.FC<StartScreenProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center justify-between">
-                  <span>Ваше имя в расписании:</span>
-                  <span className="text-[10px] text-gray-400 font-normal">для новых сотрудников</span>
+                  <span>{t.auth.yourScheduleNameLabel}</span>
+                  <span className="text-[10px] text-gray-400 font-normal">{t.auth.forNewEmployeesHint}</span>
                 </label>
                 <input
                   type="text"
-                  placeholder="например: Мария"
+                  placeholder={t.auth.yourNamePlaceholder}
                   value={joinUserName}
                   onChange={(e) => setJoinUserName(e.target.value)}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm focus:ring-2 focus:ring-teal-500 outline-none text-gray-900 dark:text-white"
@@ -1607,20 +1588,20 @@ export const StartScreen: React.FC<StartScreenProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Должность:
+                  {t.auth.roleLabel}:
                 </label>
                 <input
                   type="text"
                   value={joinRoleTitle}
                   onChange={(e) => setJoinRoleTitle(e.target.value)}
-                  placeholder="например: Официант"
+                  placeholder={t.auth.rolePlaceholder}
                   className="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-xs font-semibold text-gray-900 dark:text-white"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Ставка (₽/ч):
+                  {t.auth.hourlyRateLabel} ({getCurrencySymbol(undefined)}{t.common.perHourShort}):
                 </label>
                 <input
                   type="number"
@@ -1636,7 +1617,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 disabled={isLoading}
                 className="w-full py-3.5 mt-2 rounded-2xl bg-teal-600 hover:bg-teal-700 active:scale-[0.99] text-white font-extrabold text-sm shadow-lg shadow-teal-500/25 transition cursor-pointer"
               >
-                {isLoading ? 'Проверка...' : 'Войти в точку'}
+                {isLoading ? t.auth.checkingBtn : t.auth.joinPointSubmit}
               </button>
             </form>
           </div>

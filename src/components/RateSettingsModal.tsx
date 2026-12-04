@@ -1,8 +1,17 @@
 import React, { useState, useEffect } from 'react';
-import { X, Settings, Check, DollarSign, Percent, Clock, UserCheck, Users, Eye, EyeOff, Lock } from 'lucide-react';
-import { User, RateType, OnlinePresenceUser } from '../types';
+import { X, Settings, Check, DollarSign, Percent, Clock, UserCheck, Eye, EyeOff, Lock, Coins, Globe } from 'lucide-react';
+import { User, RateType, OnlinePresenceUser, CurrencyCode, Language } from '../types';
 import { triggerHaptic } from '../lib/telegram';
-import { DUPLICATE_USERNAME_MESSAGE, isDuplicateUsernameError, validatePasswordStrength } from '../services/supabaseService';
+import { getDuplicateUsernameMessage, isDuplicateUsernameError, validatePasswordStrength } from '../services/supabaseService';
+import {
+  SUPPORTED_CURRENCIES,
+  normalizeCurrency,
+  getCurrencySymbol,
+  getCurrencySelectLabel,
+} from '../lib/currency';
+import { useLanguage } from '../contexts/LanguageContext';
+import { pluralize } from '../lib/i18n';
+import { LanguageSwitcher } from './LanguageSwitcher';
 
 interface RateSettingsModalProps {
   isOpen: boolean;
@@ -16,6 +25,8 @@ interface RateSettingsModalProps {
     shift_flat_rate: number;
     sales_percent: number;
     shared_sales_percent?: number;
+    currency?: CurrencyCode;
+    language?: Language;
     role_title?: string;
     username?: string;
     password?: string;
@@ -30,8 +41,10 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
   onClose,
   onSave,
 }) => {
-  const [roleTitle, setRoleTitle] = useState<string>(user?.role_title || 'Сотрудник');
+  const { lang, locale, t } = useLanguage();
+  const [roleTitle, setRoleTitle] = useState<string>(user?.role_title || t.common.employee);
   const [username, setUsername] = useState<string>(user?.username || '');
+  const [currency, setCurrency] = useState<CurrencyCode>(normalizeCurrency(user?.currency));
   const [rateType, setRateType] = useState<RateType>(user?.default_rate_type || 'hourly');
   const [hourlyRate, setHourlyRate] = useState<number>(user?.hourly_rate ?? 350);
   const [shiftFlatRate, setShiftFlatRate] = useState<number>(user?.shift_flat_rate ?? 3000);
@@ -44,8 +57,9 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
 
   useEffect(() => {
     if (user) {
-      setRoleTitle(user.role_title || 'Сотрудник');
+      setRoleTitle(user.role_title || t.common.employee);
       setUsername(user.username || '');
+      setCurrency(normalizeCurrency(user.currency));
       setRateType(user.default_rate_type || 'hourly');
       setHourlyRate(user.hourly_rate ?? 350);
       setShiftFlatRate(user.shift_flat_rate ?? 3000);
@@ -55,7 +69,7 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
       setShowPassword(false);
       setError('');
     }
-  }, [user, isOpen]);
+  }, [user, isOpen, t.common.employee]);
 
   // Lock background page scroll while settings modal is open
   useEffect(() => {
@@ -75,7 +89,7 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
     if (password.trim()) {
       const passValidation = validatePasswordStrength(password);
       if (!passValidation.isValid) {
-        setError(passValidation.message || 'Пароль должен содержать от 6 символов, буквы и цифры');
+        setError(passValidation.message || t.auth.passwordRuleHint);
         triggerHaptic('error');
         return;
       }
@@ -86,8 +100,10 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
       setError('');
       triggerHaptic('medium');
       await onSave({
-        role_title: roleTitle.trim() || 'Сотрудник',
+        role_title: roleTitle.trim() || t.common.employee,
         username: username.trim(),
+        currency,
+        language: lang,
         default_rate_type: rateType,
         hourly_rate: hourlyRate,
         shift_flat_rate: shiftFlatRate,
@@ -100,9 +116,9 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
     } catch (err: any) {
       console.error(err);
       if (isDuplicateUsernameError(err)) {
-        setError(DUPLICATE_USERNAME_MESSAGE);
+        setError(getDuplicateUsernameMessage());
       } else {
-        setError(err.message || 'Ошибка сохранения настроек');
+        setError(err.message || t.rateSettings.errorSaving);
       }
       triggerHaptic('error');
     } finally {
@@ -111,6 +127,15 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
   };
 
   if (!isOpen || !user) return null;
+
+  const currencySymbol = getCurrencySymbol(currency);
+  const peopleWord = pluralize(lang, onlineCount, {
+    ruOne: t.plurals.personOne,
+    ruFew: t.plurals.personFew,
+    ruMany: t.plurals.personMany,
+    enOne: t.plurals.personOne,
+    enMany: t.plurals.personMany,
+  });
 
   return (
     <div
@@ -131,10 +156,10 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
             </div>
             <div className="min-w-0">
               <h3 className="text-lg font-bold font-sans truncate">
-                Настройки личного профиля
+                {t.rateSettings.title}
               </h3>
               <p className="text-xs text-gray-400 truncate">
-                Логин, должность и формула расчета зарплаты
+                {t.rateSettings.subtitle}
               </p>
             </div>
           </div>
@@ -142,7 +167,7 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Закрыть настройки"
+            aria-label={t.rateSettings.closeAria}
             className="p-1.5 rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-neutral-800 transition shrink-0 cursor-pointer"
           >
             <X className="w-5 h-5" />
@@ -162,10 +187,10 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
               </span>
               <div>
                 <div className="font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
-                  <span>Онлайн: {onlineCount} {onlineCount === 1 ? 'человек' : onlineCount < 5 ? 'человека' : 'человек'}</span>
+                  <span>{t.rateSettings.onlineCountPrefix} {onlineCount} {peopleWord}</span>
                 </div>
                 <div className="text-[10px] text-emerald-700 dark:text-emerald-400">
-                  Подключены к вашей точке в реальном времени
+                  {t.rateSettings.onlineRealtimeSub}
                 </div>
               </div>
             </div>
@@ -186,7 +211,7 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
 
           {onlineUsers && onlineUsers.length > 1 && (
             <div className="mb-4 px-3 py-2 rounded-xl bg-gray-50 dark:bg-neutral-800/60 border border-gray-100 dark:border-neutral-800 text-[11px] text-gray-600 dark:text-gray-300 flex items-center gap-1.5">
-              <span className="font-semibold text-gray-500 dark:text-gray-400">В сети:</span>
+              <span className="font-semibold text-gray-500 dark:text-gray-400">{t.rateSettings.inNetworkLabel}</span>
               <span className="font-medium text-gray-800 dark:text-gray-200 truncate">
                 {onlineUsers.map((u) => u.name || u.username).join(', ')}
               </span>
@@ -204,42 +229,42 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
           <div>
             <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center gap-1">
               <UserCheck className="w-4 h-4 text-emerald-500" />
-              <span>Личный логин для авторизации:</span>
+              <span>{t.rateSettings.personalLoginLabel}</span>
             </label>
             <input
               type="text"
-              placeholder="например: @vlad_bar или vlad_33"
+              placeholder={t.rateSettings.personalLoginPlaceholder}
               value={username}
               onChange={(e) => {
                 setUsername(e.target.value);
                 if (error) setError('');
               }}
               className={`w-full px-3.5 py-2.5 rounded-xl border ${
-                error === DUPLICATE_USERNAME_MESSAGE
+                error === getDuplicateUsernameMessage()
                   ? 'border-rose-500 ring-2 ring-rose-500/20'
                   : 'border-gray-200 dark:border-neutral-700'
               } bg-gray-50 dark:bg-neutral-800 text-sm font-semibold focus:ring-2 focus:ring-blue-500 outline-none text-gray-900 dark:text-white font-mono`}
             />
-            {error === DUPLICATE_USERNAME_MESSAGE && (
+            {error === getDuplicateUsernameMessage() && (
               <span className="text-[11px] text-rose-500 dark:text-rose-400 font-medium mt-1 block">
-                Сотрудник с таким логином уже существует. Пожалуйста, выберите другой логин
+                {t.errors.duplicateUsername}
               </span>
             )}
           </div>
 
           {/* Personal Password update (optional) */}
           <div>
-            <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center justify-between">
+            <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center justify-between gap-2">
               <span className="flex items-center gap-1">
-                <Lock className="w-4 h-4 text-amber-500" />
-                <span>Новый пароль (оставьте пустым, если не меняете):</span>
+                <Lock className="w-4 h-4 text-amber-500 flex-shrink-0" />
+                <span>{t.rateSettings.newPasswordLabel}</span>
               </span>
-              <span className="text-[10px] text-gray-400 font-normal">буквы и цифры, от 6 знаков</span>
+              <span className="text-[10px] text-gray-400 font-normal flex-shrink-0">{t.rateSettings.newPasswordRuleHint}</span>
             </label>
             <div className="relative">
               <input
                 type={showPassword ? 'text' : 'password'}
-                placeholder="Придумайте новый надежный пароль"
+                placeholder={t.rateSettings.newPasswordPlaceholder}
                 value={password}
                 onChange={(e) => {
                   setPassword(e.target.value);
@@ -251,7 +276,7 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition p-0.5 cursor-pointer"
-                title={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
+                title={showPassword ? t.auth.hidePasswordTitle : t.auth.showPasswordTitle}
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
@@ -262,21 +287,61 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
           <div>
             <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center gap-1">
               <UserCheck className="w-4 h-4 text-blue-500" />
-              <span>Должность / Роль в заведении:</span>
+              <span>{t.rateSettings.roleLabel}</span>
             </label>
             <input
               type="text"
-              placeholder="Например: Бармен, Бариста, Официант, Менеджер"
+              placeholder={t.rateSettings.rolePlaceholder}
               value={roleTitle}
               onChange={(e) => setRoleTitle(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm font-semibold focus:ring-2 focus:ring-blue-500 outline-none text-gray-900 dark:text-white"
             />
           </div>
 
+          {/* Interface language switcher */}
+          <div className="pt-2 border-t border-gray-100 dark:border-neutral-800 flex items-center justify-between gap-3">
+            <span className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
+              <Globe className="w-4 h-4 text-sky-500" />
+              <span>{t.common.languageLabel}:</span>
+            </span>
+            <LanguageSwitcher variant="subtle" size="md" />
+          </div>
+
+          {/* Currency selector */}
+          <div className="pt-2 border-t border-gray-100 dark:border-neutral-800">
+            <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1">
+                <Coins className="w-4 h-4 text-amber-500" />
+                <span>{t.rateSettings.currencyLabel}</span>
+              </span>
+              <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-gray-100 dark:bg-neutral-800 text-gray-600 dark:text-gray-300">
+                {currency} ({currencySymbol})
+              </span>
+            </label>
+            <select
+              value={currency}
+              onChange={(e) => {
+                triggerHaptic('light');
+                setCurrency(normalizeCurrency(e.target.value));
+              }}
+              aria-label={t.rateSettings.currencyAria}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm font-semibold focus:ring-2 focus:ring-blue-500 outline-none text-gray-900 dark:text-white cursor-pointer"
+            >
+              {SUPPORTED_CURRENCIES.map((opt) => (
+                <option key={opt.code} value={opt.code}>
+                  {getCurrencySelectLabel(opt, lang)}
+                </option>
+              ))}
+            </select>
+            <span className="text-[10px] text-gray-400 mt-1 block">
+              {t.rateSettings.currencyNoFxHint}
+            </span>
+          </div>
+
           {/* Rate formula selector */}
           <div className="pt-2 border-t border-gray-100 dark:border-neutral-800">
             <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-2">
-              Тип расчета ставки:
+              {t.rateSettings.rateTypeLabel}
             </label>
             <div className="grid grid-cols-2 gap-2 text-xs">
               <button
@@ -293,9 +358,9 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
               >
                 <div className="flex items-center gap-1.5">
                   <Clock className="w-4 h-4 text-blue-500" />
-                  <span>Почасовая</span>
+                  <span>{t.rateSettings.hourlyTitle}</span>
                 </div>
-                <div className="text-[10px] text-gray-400 font-normal mt-0.5">Оплата за часы</div>
+                <div className="text-[10px] text-gray-400 font-normal mt-0.5">{t.rateSettings.hourlySub}</div>
               </button>
 
               <button
@@ -312,9 +377,9 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
               >
                 <div className="flex items-center gap-1.5">
                   <Percent className="w-4 h-4 text-emerald-500" />
-                  <span>% от продаж</span>
+                  <span>{t.rateSettings.percentTitle}</span>
                 </div>
-                <div className="text-[10px] text-gray-400 font-normal mt-0.5">Процент от кассы</div>
+                <div className="text-[10px] text-gray-400 font-normal mt-0.5">{t.rateSettings.percentSub}</div>
               </button>
 
               <button
@@ -331,9 +396,9 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
               >
                 <div className="flex items-center gap-1.5">
                   <DollarSign className="w-4 h-4 text-amber-500" />
-                  <span>Оклад за выход</span>
+                  <span>{t.rateSettings.fixedTitle}</span>
                 </div>
-                <div className="text-[10px] text-gray-400 font-normal mt-0.5">Фикс за всю смену</div>
+                <div className="text-[10px] text-gray-400 font-normal mt-0.5">{t.rateSettings.fixedSub}</div>
               </button>
 
               <button
@@ -350,9 +415,9 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
               >
                 <div className="flex items-center gap-1.5">
                   <span className="text-sm">⚡</span>
-                  <span>Комбинированная</span>
+                  <span>{t.rateSettings.combinedTitle}</span>
                 </div>
-                <div className="text-[10px] text-gray-400 font-normal mt-0.5">Часы + % + оклад</div>
+                <div className="text-[10px] text-gray-400 font-normal mt-0.5">{t.rateSettings.combinedSub}</div>
               </button>
             </div>
           </div>
@@ -362,7 +427,7 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
             {(rateType === 'hourly' || rateType === 'combined') && (
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Часовая ставка (₽/ч):
+                  {t.rateSettings.hourlyInputLabel} ({currencySymbol}{t.common.perHourShort}):
                 </label>
                 <div className="relative">
                   <input
@@ -371,7 +436,7 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
                     onChange={(e) => setHourlyRate(Number(e.target.value))}
                     className="w-full px-3.5 py-2 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm font-mono focus:ring-2 focus:ring-blue-500 outline-none text-gray-900 dark:text-white"
                   />
-                  <span className="absolute right-3 top-2.5 text-xs text-gray-400">₽/час</span>
+                  <span className="absolute right-3 top-2.5 text-xs text-gray-400">{currencySymbol}{t.rateSettings.hourlyUnitSuffix}</span>
                 </div>
               </div>
             )}
@@ -379,7 +444,7 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
             {(rateType === 'fixed_shift' || rateType === 'combined') && (
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Фиксированный оклад за смену / выход (₽):
+                  {t.rateSettings.fixedInputLabel} ({currencySymbol}):
                 </label>
                 <div className="relative">
                   <input
@@ -388,7 +453,7 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
                     onChange={(e) => setShiftFlatRate(Number(e.target.value))}
                     className="w-full px-3.5 py-2 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm font-mono focus:ring-2 focus:ring-blue-500 outline-none text-gray-900 dark:text-white"
                   />
-                  <span className="absolute right-3 top-2.5 text-xs text-gray-400">₽/смена</span>
+                  <span className="absolute right-3 top-2.5 text-xs text-gray-400">{currencySymbol}{t.rateSettings.fixedUnitSuffix}</span>
                 </div>
               </div>
             )}
@@ -397,8 +462,8 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
               <>
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center justify-between">
-                    <span>Личный % от личной выручки / продаж (%):</span>
-                    <span className="text-[10px] text-blue-500 font-semibold">Личные продажи</span>
+                    <span>{t.rateSettings.personalPercentInputLabel}</span>
+                    <span className="text-[10px] text-blue-500 font-semibold">{t.rateSettings.personalSalesBadge}</span>
                   </label>
                   <div className="relative">
                     <input
@@ -414,8 +479,8 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
 
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1 flex items-center justify-between">
-                    <span>% от общих показателей точки / общей кассы (%):</span>
-                    <span className="text-[10px] text-emerald-500 font-semibold">Касса заведения / бара</span>
+                    <span>{t.rateSettings.sharedPercentInputLabel}</span>
+                    <span className="text-[10px] text-emerald-500 font-semibold">{t.rateSettings.sharedSalesBadge}</span>
                   </label>
                   <div className="relative">
                     <input
@@ -429,7 +494,7 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
                     <span className="absolute right-3 top-2.5 text-xs text-gray-400">%</span>
                   </div>
                   <span className="text-[10px] text-gray-400 mt-0.5 block">
-                    Дополнительный бонус с общего оборота точки или других отделов за смену
+                    {t.rateSettings.sharedSalesHint}
                   </span>
                 </div>
               </>
@@ -437,23 +502,23 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
 
             {/* Interactive Complex Percentage Live Preview Box */}
             <div className="p-3 rounded-2xl bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 text-xs space-y-1.5">
-              <div className="font-extrabold text-blue-900 dark:text-blue-200 flex items-center justify-between">
-                <span>💡 Формула расчета смены:</span>
-                <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold">
-                  {rateType === 'hourly' && `${hourlyRate * 12} ₽ (за 12ч)`}
-                  {rateType === 'fixed_shift' && `${shiftFlatRate} ₽`}
-                  {rateType === 'percent' && `Личный ${salesPercent}% + Общий ${sharedSalesPercent}%`}
-                  {rateType === 'combined' && `Оклад + Личный % + Общий %`}
+              <div className="font-extrabold text-blue-900 dark:text-blue-200 flex items-center justify-between gap-2">
+                <span>{t.rateSettings.formulaHeaderPrefix} ({currency}):</span>
+                <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold text-right">
+                  {rateType === 'hourly' && `${(hourlyRate * 12).toLocaleString(locale)} ${currencySymbol} ${t.rateSettings.for12Hours}`}
+                  {rateType === 'fixed_shift' && `${shiftFlatRate.toLocaleString(locale)} ${currencySymbol}`}
+                  {rateType === 'percent' && `${t.rates.personalShort} ${salesPercent}% + ${t.rates.sharedShort} ${sharedSalesPercent}%`}
+                  {rateType === 'combined' && `${t.rates.flatShort} + ${t.rates.personalShort} + ${t.rates.sharedShort}`}
                 </span>
               </div>
               <div className="text-[11px] text-blue-700 dark:text-blue-300 leading-relaxed font-mono">
-                {rateType === 'hourly' && `12ч × ${hourlyRate} ₽/ч = ${(hourlyRate * 12).toLocaleString('ru-RU')} ₽`}
-                {rateType === 'fixed_shift' && `Фиксированный оклад = ${shiftFlatRate.toLocaleString('ru-RU')} ₽ за смену`}
-                {rateType === 'percent' && `Личные продажи × ${salesPercent}% + Общая касса точки × ${sharedSalesPercent}%`}
+                {rateType === 'hourly' && `12${t.common.hoursShort} × ${hourlyRate} ${currencySymbol}${t.common.perHourShort} = ${(hourlyRate * 12).toLocaleString(locale)} ${currencySymbol}`}
+                {rateType === 'fixed_shift' && `${t.rateSettings.flatShiftFormulaPrefix} ${shiftFlatRate.toLocaleString(locale)} ${currencySymbol} ${t.rateSettings.flatShiftFormulaSuffix}`}
+                {rateType === 'percent' && `${t.rateSettings.percentFormulaExample} ${salesPercent}% ${t.rateSettings.percentFormulaShared} ${sharedSalesPercent}%`}
                 {rateType === 'combined' && (
                   <span>
-                    Оклад {shiftFlatRate.toLocaleString('ru-RU')} ₽ + Личные {salesPercent}% + Касса точки {sharedSalesPercent}%
-                    {hourlyRate > 0 ? ` + (${hourlyRate} ₽/ч)` : ''}
+                    {t.rateSettings.combinedFormulaFlat} {shiftFlatRate.toLocaleString(locale)} {currencySymbol} {t.rateSettings.combinedFormulaPersonal} {salesPercent}% {t.rateSettings.combinedFormulaShared} {sharedSalesPercent}%
+                    {hourlyRate > 0 ? ` + (${hourlyRate} ${currencySymbol}${t.common.perHourShort})` : ''}
                   </span>
                 )}
               </div>
@@ -467,7 +532,7 @@ export const RateSettingsModal: React.FC<RateSettingsModalProps> = ({
               className="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-blue-500/25 transition cursor-pointer"
             >
               <Check className="w-4 h-4" />
-              <span>{isSaving ? 'Сохранение...' : 'Применить настройки'}</span>
+              <span>{isSaving ? t.rateSettings.savingBtn : t.rateSettings.saveBtn}</span>
             </button>
           </div>
           </form>

@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
-import { Store, KeyRound, UserCheck, PlusCircle, LogIn, Sparkles, X, ShieldCheck } from 'lucide-react';
+import { PlusCircle, LogIn, X, ShieldCheck } from 'lucide-react';
 import { User } from '../types';
 import { triggerHaptic } from '../lib/telegram';
+import { useLanguage } from '../contexts/LanguageContext';
+import { getCurrencySymbol } from '../lib/currency';
 
 interface OnboardingModalProps {
   isOpen: boolean;
@@ -16,6 +18,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   onClose,
   onWorkplaceJoined,
 }) => {
+  const { lang, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<'join' | 'create'>('join');
 
   // Form fields
@@ -23,8 +26,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   const [pinCode, setPinCode] = useState('1234');
   const [pointName, setPointName] = useState('');
   const [userName, setUserName] = useState(currentUser?.name || '');
-  const [roleTitle, setRoleTitle] = useState(currentUser?.role_title || 'Бар');
-  const [rateType, setRateType] = useState('hourly');
+  const [roleTitle, setRoleTitle] = useState(currentUser?.role_title || t.auth.roleBaristaDefault);
+  const [rateType] = useState('hourly');
   const [hourlyRate, setHourlyRate] = useState(350);
 
   const [isLoading, setIsLoading] = useState(false);
@@ -46,21 +49,21 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         body: JSON.stringify({
           code: pointCode,
           pin_code: pinCode,
-          user_name: userName || 'Сотрудник',
-          role_title: roleTitle || 'Бар',
+          user_name: userName || t.common.employee,
+          role_title: roleTitle || t.auth.roleBaristaDefault,
         }),
       });
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Ошибка входа в точку');
+        throw new Error(data.error || t.errors.actionJoinPoint);
       }
 
       triggerHaptic('success');
       onWorkplaceJoined(data.workplace, data.user);
       if (onClose) onClose();
     } catch (err: any) {
-      setErrorMessage(err.message || 'Ошибка подключения');
+      setErrorMessage(err.message || t.errors.actionJoinPoint);
       triggerHaptic('error');
     } finally {
       setIsLoading(false);
@@ -83,8 +86,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         body: JSON.stringify({
           name: pointName,
           pin_code: pinCode,
-          user_name: userName || 'Сотрудник',
-          role_title: roleTitle || 'Бар',
+          user_name: userName || t.common.employee,
+          role_title: roleTitle || t.auth.roleBaristaDefault,
           default_rate_type: rateType,
           hourly_rate: hourlyRate,
         }),
@@ -92,21 +95,24 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Ошибка создания точки');
+        throw new Error(data.error || t.errors.actionCreatePoint);
       }
 
       triggerHaptic('success');
       onWorkplaceJoined(data.workplace, data.user);
       if (onClose) onClose();
     } catch (err: any) {
-      setErrorMessage(err.message || 'Ошибка создания');
+      setErrorMessage(err.message || t.errors.actionCreatePoint);
       triggerHaptic('error');
     } finally {
       setIsLoading(false);
     }
   };
 
-  const commonRoles = ['Бар', 'Официант', 'Бариста', 'Повар', 'Кассир', 'Хостес', 'Менеджер'];
+  const commonRoles =
+    lang === 'en'
+      ? ['Bartender', 'Server', 'Barista', 'Cook', 'Cashier', 'Host', 'Manager']
+      : ['Бар', 'Официант', 'Бариста', 'Повар', 'Кассир', 'Хостес', 'Менеджер'];
 
   if (!isOpen) return null;
 
@@ -127,10 +133,10 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             <ShieldCheck className="w-6 h-6" />
           </div>
           <h2 className="text-xl font-extrabold font-sans">
-            Точка работы и расписание
+            {t.auth.workplaceAndScheduleTitle}
           </h2>
           <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-xs mx-auto">
-            Никаких паспортов и слежки. Авторизация по Telegram ID и доступ по 4-значному пину.
+            {t.auth.noPassportsDesc}
           </p>
         </div>
 
@@ -150,7 +156,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             }`}
           >
             <LogIn className="w-3.5 h-3.5" />
-            <span>Войти по коду точки</span>
+            <span>{t.auth.joinPointCardTitle}</span>
           </button>
 
           <button
@@ -167,7 +173,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             }`}
           >
             <PlusCircle className="w-3.5 h-3.5" />
-            <span>Создать новую точку</span>
+            <span>{t.auth.createPointCardTitle}</span>
           </button>
         </div>
 
@@ -181,24 +187,24 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           <form onSubmit={handleJoin} className="space-y-3.5">
             <div>
               <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                Код точки:
+                {t.auth.pointCodeLabel}
               </label>
               <input
                 type="text"
                 required
-                placeholder="например: BAR-409"
+                placeholder={t.auth.pointCodeFieldPlaceholder}
                 value={pointCode}
                 onChange={(e) => setPointCode(e.target.value.toUpperCase())}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm font-mono font-bold tracking-wider uppercase focus:ring-2 focus:ring-teal-500 outline-none"
               />
               <span className="text-[10px] text-gray-400 mt-0.5 block">
-                Демо-точка: <code className="text-teal-600 font-bold">BAR-409</code>
+                {t.auth.demoPointLabel} <code className="text-teal-600 font-bold">BAR-409</code>
               </span>
             </div>
 
             <div>
               <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                4-значный Пин-код заведения:
+                {t.auth.pointPinLabel}
               </label>
               <input
                 type="password"
@@ -210,18 +216,18 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm font-mono tracking-widest text-center focus:ring-2 focus:ring-teal-500 outline-none"
               />
               <span className="text-[10px] text-gray-400 mt-0.5 block">
-                Демо-пин: <code className="text-teal-600 font-bold">1234</code>
+                {t.auth.demoPinLabel} <code className="text-teal-600 font-bold">1234</code>
               </span>
             </div>
 
             <div>
               <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                Ваше имя / никнейм для графика:
+                {t.auth.yourScheduleNameLabel}
               </label>
               <input
                 type="text"
                 required
-                placeholder="например: Влад, Мария..."
+                placeholder={t.auth.yourNamePlaceholder}
                 value={userName}
                 onChange={(e) => setUserName(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm focus:ring-2 focus:ring-teal-500 outline-none"
@@ -230,7 +236,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                Должность / грейд:
+                {t.auth.roleOrGradeLabel}
               </label>
               <div className="flex flex-wrap gap-1.5 mb-1.5">
                 {commonRoles.map((r) => (
@@ -255,7 +261,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 type="text"
                 value={roleTitle}
                 onChange={(e) => setRoleTitle(e.target.value)}
-                placeholder="или напишите свою"
+                placeholder={t.auth.orCustomRolePlaceholder}
                 className="w-full px-3 py-1.5 rounded-lg border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-xs"
               />
             </div>
@@ -265,19 +271,19 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               disabled={isLoading}
               className="w-full py-3.5 mt-2 rounded-2xl bg-teal-500 hover:bg-teal-600 active:scale-[0.99] text-white font-extrabold text-sm shadow-lg shadow-teal-500/25 transition cursor-pointer"
             >
-              {isLoading ? 'Проверка...' : 'Войти в заведение'}
+              {isLoading ? t.auth.checkingBtn : t.auth.enterVenueBtn}
             </button>
           </form>
         ) : (
           <form onSubmit={handleCreate} className="space-y-3.5">
             <div>
               <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                Название заведения:
+                {t.auth.workplaceNameLabel}
               </label>
               <input
                 type="text"
                 required
-                placeholder="например: Бар «Мята Lounge», Ресторан «Маяк»"
+                placeholder={t.auth.workplaceNamePlaceholder}
                 value={pointName}
                 onChange={(e) => setPointName(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm focus:ring-2 focus:ring-orange-500 outline-none"
@@ -286,13 +292,13 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                Установите 4-значный Пин-код (для защиты точки):
+                {t.auth.setPinProtectLabel}
               </label>
               <input
                 type="password"
                 maxLength={4}
                 required
-                placeholder="например: 1234"
+                placeholder="1234"
                 value={pinCode}
                 onChange={(e) => setPinCode(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm font-mono tracking-widest text-center focus:ring-2 focus:ring-orange-500 outline-none"
@@ -301,12 +307,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                Ваше имя (создатель / сотрудник):
+                {t.auth.creatorNameLabel}
               </label>
               <input
                 type="text"
                 required
-                placeholder="например: Влад"
+                placeholder={t.auth.yourNamePlaceholder}
                 value={userName}
                 onChange={(e) => setUserName(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm focus:ring-2 focus:ring-orange-500 outline-none"
@@ -316,7 +322,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Должность:
+                  {t.auth.roleLabel}:
                 </label>
                 <input
                   type="text"
@@ -327,7 +333,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Ставка (₽/ч):
+                  {t.auth.hourlyRateLabel} ({getCurrencySymbol(undefined)}{t.common.perHourShort}):
                 </label>
                 <input
                   type="number"
@@ -343,7 +349,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               disabled={isLoading}
               className="w-full py-3.5 mt-2 rounded-2xl bg-orange-500 hover:bg-orange-600 active:scale-[0.99] text-white font-extrabold text-sm shadow-lg shadow-orange-500/25 transition cursor-pointer"
             >
-              {isLoading ? 'Создаем...' : 'Создать точку и сгенерировать код'}
+              {isLoading ? t.auth.creatingBtn : t.auth.createAndGenerateCodeBtn}
             </button>
           </form>
         )}

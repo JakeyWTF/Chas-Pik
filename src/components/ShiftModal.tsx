@@ -5,6 +5,8 @@ import { triggerHaptic } from '../lib/telegram';
 import confetti from 'canvas-confetti';
 import { calculateShiftBreakdown } from '../services/supabaseService';
 import { getPointColorTheme } from '../lib/pointColors';
+import { getCurrencySymbol, getCurrencyCode } from '../lib/currency';
+import { useLanguage } from '../contexts/LanguageContext';
 
 interface ShiftModalProps {
   isOpen: boolean;
@@ -20,11 +22,6 @@ interface ShiftModalProps {
   onSwapAction: (shiftId: string, action: 'request' | 'cancel', note?: string) => Promise<void>;
 }
 
-const MONTH_NAMES_GENITIVE = [
-  'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
-  'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'
-];
-
 export const ShiftModal: React.FC<ShiftModalProps> = ({
   isOpen,
   dateStr,
@@ -38,6 +35,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
   onDelete,
   onSwapAction,
 }) => {
+  const { lang, locale, t } = useLanguage();
   const initialPointCode =
     existingShift?.workplace_code ||
     existingShift?.workplace_id ||
@@ -50,6 +48,8 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
   const [selectedPointCode, setSelectedPointCode] = useState<string>(initialPointCode);
   const selectedAccount = linkedAccounts.find((a) => a.workplace.code === selectedPointCode);
   const effectiveUser = selectedAccount?.user || currentUser;
+  const activeCurrency = getCurrencyCode(existingShift?.currency || effectiveUser?.currency);
+  const currencySymbol = getCurrencySymbol(activeCurrency);
 
   const [isDayOff, setIsDayOff] = useState(existingShift?.is_day_off === 1 || false);
   const [startTime, setStartTime] = useState(existingShift?.start_time || prefillFromPlan?.start_time || '12:00');
@@ -79,9 +79,11 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
   const [showSwapPrompt, setShowSwapPrompt] = useState(false);
   const [swapNote, setSwapNote] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   // Sync state whenever existingShift, prefillFromPlan, defaultPointCode or date changes
   useEffect(() => {
+    setSaveError('');
     const nextCode =
       existingShift?.workplace_code ||
       existingShift?.workplace_id ||
@@ -141,10 +143,10 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
     }
   };
 
-  // Format date: "26 октября"
+  // Format date
   const [sY, sM, sD] = dateStr.split('-').map(Number);
   const dayNumber = sD || 1;
-  const monthName = MONTH_NAMES_GENITIVE[(sM || 1) - 1] || '';
+  const monthName = t.dates.monthsGenitive[(sM || 1) - 1] || '';
 
   // Calculate hours worked
   const calculateDuration = (start: string, end: string): number => {
@@ -171,6 +173,8 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
     sharedSalesPercent,
     sharedSales: isDayOff ? 0 : sharedSales,
     tips: isDayOff ? 0 : tips,
+    currency: activeCurrency,
+    lang,
   });
 
   // Adjust time by 30 mins step
@@ -185,6 +189,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
   };
 
   const handleSave = async () => {
+    setSaveError('');
     try {
       setIsSaving(true);
       triggerHaptic('medium');
@@ -192,8 +197,8 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
       await onSave({
         date: dateStr,
         point_code: selectedPointCode || currentUser?.workplace_code,
-        target_user_id: effectiveUser?.id,
-        target_username: effectiveUser?.username || effectiveUser?.name,
+        target_user_id: existingShift?.user_id || effectiveUser?.id,
+        target_username: existingShift?.user_name || effectiveUser?.username || effectiveUser?.name,
         is_day_off: isDayOff ? 1 : 0,
         start_time: startTime,
         end_time: endTime,
@@ -206,6 +211,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
         shared_sales: sharedSales,
         tips: tips,
         comment: comment,
+        currency: activeCurrency,
       });
 
       confetti({
@@ -215,8 +221,10 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
       });
 
       onClose();
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      triggerHaptic('error');
+      setSaveError(err?.message || t.shiftModal.errorSaving);
     } finally {
       setIsSaving(false);
     }
@@ -240,7 +248,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
         <div className="flex items-center justify-between pb-3 border-b border-neutral-800">
           <div>
             <h3 className="text-xl font-extrabold text-white font-sans">
-              {existingShift ? 'Редактирование смены' : 'Новая фактическая смена'}
+              {existingShift ? t.shiftModal.editShiftTitle : t.shiftModal.newShiftTitle}
             </h3>
             <div className="flex items-center gap-2 mt-0.5 flex-wrap">
               <span className="text-sm font-semibold text-emerald-400">
@@ -266,6 +274,9 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                   <span className="font-mono opacity-80">({selectedPointCode})</span>
                 </span>
               )}
+              <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-md bg-neutral-800 text-neutral-300 border border-neutral-700">
+                {activeCurrency} ({currencySymbol})
+              </span>
             </div>
           </div>
 
@@ -285,7 +296,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
           <div className="mt-3 p-3 rounded-2xl bg-neutral-800/70 border border-neutral-700/60 space-y-2">
             <div className="flex items-center gap-1.5 text-[11px] font-bold text-neutral-300">
               <Building2 className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Точка (заведение) для смены:</span>
+              <span>{t.shiftModal.pointForShiftLabel}</span>
             </div>
             <div className="flex items-center gap-1.5 flex-wrap">
               {linkedAccounts.map((acc) => {
@@ -326,7 +337,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                 : 'text-neutral-400 hover:text-white'
             }`}
           >
-            💼 Отработал
+            {t.shiftModal.statusWorked}
           </button>
           <button
             type="button"
@@ -340,7 +351,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                 : 'text-neutral-400 hover:text-white'
             }`}
           >
-            🏖 Выходной
+            {t.shiftModal.statusDayOff}
           </button>
         </div>
 
@@ -351,7 +362,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
               {/* Приход */}
               <div className="bg-neutral-800/80 p-3 rounded-2xl border border-neutral-700/60">
                 <span className="text-xs text-neutral-400 font-semibold block mb-2 text-center">
-                  Приход
+                  {t.shiftModal.arrivalLabel}
                 </span>
                 <div className="flex items-center justify-between">
                   <button
@@ -383,7 +394,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
               {/* Уход */}
               <div className="bg-neutral-800/80 p-3 rounded-2xl border border-neutral-700/60">
                 <span className="text-xs text-neutral-400 font-semibold block mb-2 text-center">
-                  Уход
+                  {t.shiftModal.departureLabel}
                 </span>
                 <div className="flex items-center justify-between">
                   <button
@@ -415,9 +426,12 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
 
             {/* Duration pill */}
             <div className="text-center text-xs text-neutral-400">
-              Длительность: <span className="font-bold text-white">{hoursWorked} ч</span>
+              {t.shiftModal.durationLabel}{' '}
+              <span className="font-bold text-white">
+                {hoursWorked} {t.common.hoursShort}
+              </span>
               {startTime >= '18:00' || endTime <= '06:00' ? (
-                <span className="text-amber-400 ml-1 font-semibold">(ночная смена 🌙)</span>
+                <span className="text-amber-400 ml-1 font-semibold">{t.shiftModal.nightShiftBadge}</span>
               ) : null}
             </div>
 
@@ -431,13 +445,13 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                 }}
                 className="w-full p-3.5 flex items-center justify-between text-left text-xs font-bold text-neutral-200 hover:bg-neutral-800 transition"
               >
-                <span>Настройка ставки</span>
+                <span>{t.shiftModal.rateTitle}</span>
                 <div className="flex items-center gap-1 text-emerald-400">
                   <span className="text-[11px] font-semibold">
-                    {rateType === 'hourly' && `Почасовая (${hourlyRate} ₽/ч)`}
-                    {rateType === 'percent' && `% от продаж (${salesPercent}%)`}
-                    {rateType === 'fixed_shift' && `Оклад (${shiftFlatRate} ₽)`}
-                    {rateType === 'combined' && `Комбинированная`}
+                    {rateType === 'hourly' && `${t.rates.hourlyLabel} (${hourlyRate} ${currencySymbol}${t.common.perHourShort})`}
+                    {rateType === 'percent' && `${t.rates.percentLabel} (${salesPercent}%)`}
+                    {rateType === 'fixed_shift' && `${t.rates.flatShort} (${shiftFlatRate} ${currencySymbol})`}
+                    {rateType === 'combined' && t.rates.combinedLabel}
                   </span>
                   {rateSettingsOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                 </div>
@@ -459,7 +473,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                           : 'bg-neutral-900/50 text-neutral-400 border-neutral-700 hover:text-white'
                       }`}
                     >
-                      Почасовая ({hourlyRate} ₽/ч)
+                      {t.rates.hourlyLabel} ({hourlyRate} {currencySymbol}{t.common.perHourShort})
                     </button>
 
                     <button
@@ -474,7 +488,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                           : 'bg-neutral-900/50 text-neutral-400 border-neutral-700 hover:text-white'
                       }`}
                     >
-                      % от продаж ({salesPercent}%)
+                      {t.rates.percentLabel} ({salesPercent}%)
                     </button>
 
                     <button
@@ -489,7 +503,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                           : 'bg-neutral-900/50 text-neutral-400 border-neutral-700 hover:text-white'
                       }`}
                     >
-                      Оклад за выход
+                      {t.rates.fixedShiftLabel}
                     </button>
 
                     <button
@@ -504,7 +518,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                           : 'bg-neutral-900/50 text-neutral-400 border-neutral-700 hover:text-white'
                       }`}
                     >
-                      Комбинированная
+                      {t.rates.combinedLabel}
                     </button>
                   </div>
 
@@ -512,7 +526,9 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                   <div className="space-y-2 pt-2">
                     {(rateType === 'hourly' || rateType === 'combined') && (
                       <div className="flex items-center justify-between text-xs">
-                        <span className="text-neutral-400">Часовая ставка (₽/ч):</span>
+                        <span className="text-neutral-400">
+                          {t.shiftModal.hourlyRateLabel} ({currencySymbol}{t.common.perHourShort}):
+                        </span>
                         <input
                           type="number"
                           value={hourlyRate}
@@ -526,11 +542,11 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                       <>
                         <div className="pt-1 pb-0.5 border-t border-neutral-700/30">
                           <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block">
-                            Личный процент от продаж:
+                            {t.shiftModal.personalPercentSection}
                           </span>
                         </div>
                         <div className="flex items-center justify-between text-xs">
-                          <span className="text-neutral-400">Личный процент (%):</span>
+                          <span className="text-neutral-400">{t.shiftModal.personalPercentLabel}</span>
                           <input
                             type="number"
                             step="0.5"
@@ -540,7 +556,9 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                           />
                         </div>
                         <div className="flex items-center justify-between text-xs">
-                          <span className="text-neutral-400">Личная выручка (₽):</span>
+                          <span className="text-neutral-400">
+                            {t.shiftModal.personalSalesLabel} ({currencySymbol}):
+                          </span>
                           <input
                             type="number"
                             placeholder="0"
@@ -552,11 +570,11 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
 
                         <div className="pt-2 pb-0.5 border-t border-neutral-700/30">
                           <span className="text-[10px] font-bold text-blue-400 uppercase tracking-wider block">
-                            Бонус от общей кассы заведения:
+                            {t.shiftModal.sharedPercentSection}
                           </span>
                         </div>
                         <div className="flex items-center justify-between text-xs">
-                          <span className="text-neutral-400">% от общей кассы:</span>
+                          <span className="text-neutral-400">{t.shiftModal.sharedPercentLabel}</span>
                           <input
                             type="number"
                             step="0.5"
@@ -566,7 +584,9 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                           />
                         </div>
                         <div className="flex items-center justify-between text-xs">
-                          <span className="text-neutral-400">Общая касса точки (₽):</span>
+                          <span className="text-neutral-400">
+                            {t.shiftModal.sharedSalesLabel} ({currencySymbol}):
+                          </span>
                           <input
                             type="number"
                             placeholder="0"
@@ -580,7 +600,9 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
 
                     {(rateType === 'fixed_shift' || rateType === 'combined') && (
                       <div className="flex items-center justify-between text-xs">
-                        <span className="text-neutral-400">Оклад за смену (₽):</span>
+                        <span className="text-neutral-400">
+                          {t.shiftModal.flatRateLabel} ({currencySymbol}):
+                        </span>
                         <input
                           type="number"
                           value={shiftFlatRate}
@@ -597,10 +619,12 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
             {/* Personal Tips Section matching Screen 2 */}
             <div className="bg-neutral-800/80 p-3.5 rounded-2xl border border-neutral-700/60">
               <div className="flex items-center justify-between mb-2">
-                <span className="text-xs text-neutral-300 font-bold">Личные чаевые (₽):</span>
+                <span className="text-xs text-neutral-300 font-bold">
+                  {t.shiftModal.tipsLabel} ({currencySymbol}):
+                </span>
                 {tips > 0 && (
                   <span className="text-xs font-mono font-bold text-emerald-400">
-                    +{tips.toLocaleString('ru-RU')} ₽
+                    +{tips.toLocaleString(locale)} {currencySymbol}
                   </span>
                 )}
               </div>
@@ -638,7 +662,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                       : 'bg-neutral-700 hover:bg-neutral-600 text-neutral-200'
                   }`}
                 >
-                  Ручной
+                  {t.shiftModal.tipsManualBtn}
                 </button>
               </div>
 
@@ -646,7 +670,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                 <div className="mt-2.5 flex items-center gap-2">
                   <input
                     type="number"
-                    placeholder="Введите сумму чаевых"
+                    placeholder={t.shiftModal.tipsInputPlaceholder}
                     value={tips || ''}
                     onChange={(e) => setTips(Number(e.target.value))}
                     className="flex-1 bg-neutral-900 border border-neutral-700 text-white rounded-xl px-3 py-2 text-xs font-mono"
@@ -657,7 +681,7 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                       onClick={() => setTips(0)}
                       className="px-2.5 py-2 text-xs text-rose-400 hover:text-rose-300 font-semibold"
                     >
-                      Сброс
+                      {t.shiftModal.tipsResetBtn}
                     </button>
                   )}
                 </div>
@@ -669,10 +693,10 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
               <div className="flex items-center justify-between text-xs">
                 <div className="flex items-center gap-1.5 text-emerald-300 font-semibold">
                   <DollarSign className="w-4 h-4" />
-                  <span>Расчет за эту смену:</span>
+                  <span>{t.shiftModal.breakdownTitle}</span>
                 </div>
                 <span className="text-lg font-extrabold text-emerald-400 font-mono">
-                  {breakdown.totalEarned.toLocaleString('ru-RU')} ₽
+                  {breakdown.totalEarned.toLocaleString(locale)} {currencySymbol}
                 </span>
               </div>
 
@@ -681,37 +705,54 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                 {breakdown.baseEarned > 0 && (
                   <div className="flex items-center justify-between text-neutral-300">
                     <span>
-                      {rateType === 'hourly' && `База (${hoursWorked}ч × ${hourlyRate}₽):`}
-                      {rateType === 'fixed_shift' && `Оклад за выход:`}
-                      {rateType === 'combined' && `Оклад + часы:`}
+                      {rateType === 'hourly' &&
+                        `${t.shiftModal.basePrefix} (${hoursWorked}${t.common.hoursShort} × ${hourlyRate}${currencySymbol}):`}
+                      {rateType === 'fixed_shift' && t.shiftModal.flatPrefix}
+                      {rateType === 'combined' && t.shiftModal.combinedPrefix}
                     </span>
-                    <span className="text-white font-semibold">{breakdown.baseEarned.toLocaleString('ru-RU')} ₽</span>
+                    <span className="text-white font-semibold">
+                      {breakdown.baseEarned.toLocaleString(locale)} {currencySymbol}
+                    </span>
                   </div>
                 )}
 
                 {breakdown.personalPercentEarned > 0 && (
                   <div className="flex items-center justify-between text-emerald-300">
-                    <span>Личный % ({salesPercent}% от {personalSales.toLocaleString('ru-RU')}₽):</span>
-                    <span className="font-semibold">+{breakdown.personalPercentEarned.toLocaleString('ru-RU')} ₽</span>
+                    <span>
+                      {t.shiftModal.personalPctLinePrefix} ({salesPercent}% {t.rates.ofWord}{' '}
+                      {personalSales.toLocaleString(locale)}
+                      {currencySymbol}):
+                    </span>
+                    <span className="font-semibold">
+                      +{breakdown.personalPercentEarned.toLocaleString(locale)} {currencySymbol}
+                    </span>
                   </div>
                 )}
 
                 {breakdown.sharedPercentEarned > 0 && (
                   <div className="flex items-center justify-between text-blue-300">
-                    <span>% от кассы точки ({sharedSalesPercent}% от {sharedSales.toLocaleString('ru-RU')}₽):</span>
-                    <span className="font-semibold">+{breakdown.sharedPercentEarned.toLocaleString('ru-RU')} ₽</span>
+                    <span>
+                      {t.shiftModal.sharedPctLinePrefix} ({sharedSalesPercent}% {t.rates.ofWord}{' '}
+                      {sharedSales.toLocaleString(locale)}
+                      {currencySymbol}):
+                    </span>
+                    <span className="font-semibold">
+                      +{breakdown.sharedPercentEarned.toLocaleString(locale)} {currencySymbol}
+                    </span>
                   </div>
                 )}
 
                 {tips > 0 && (
                   <div className="flex items-center justify-between text-amber-300">
-                    <span>Личные чаевые:</span>
-                    <span className="font-semibold">+{tips.toLocaleString('ru-RU')} ₽</span>
+                    <span>{t.shiftModal.tipsLabel}:</span>
+                    <span className="font-semibold">
+                      +{tips.toLocaleString(locale)} {currencySymbol}
+                    </span>
                   </div>
                 )}
 
                 <div className="pt-1 mt-1 border-t border-neutral-700/50 text-[10px] text-neutral-400 font-sans">
-                  <span className="font-semibold text-neutral-300">Формула: </span>
+                  <span className="font-semibold text-neutral-300">{t.shiftModal.formulaLabel} </span>
                   {breakdown.formulaText}
                 </div>
               </div>
@@ -720,14 +761,14 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
         ) : (
           <div className="my-8 text-center p-6 bg-neutral-800/40 rounded-2xl border border-neutral-700/40">
             <div className="text-3xl mb-2">🏖</div>
-            <div className="text-sm font-bold text-neutral-200">Выходной день</div>
+            <div className="text-sm font-bold text-neutral-200">{t.shiftModal.dayOffTitle}</div>
             <div className="text-xs text-neutral-400 mt-1 max-w-xs mx-auto">
-              В этот день смена не учитывается в расчете часов и зарплаты. Отдыхайте и набирайтесь сил!
+              {t.shiftModal.dayOffHint}
             </div>
           </div>
         )}
 
-        {/* Shift Swap Action (Биржа обмена) if shift exists */}
+        {/* Shift Swap Action if shift exists */}
         {existingShift && !isDayOff && (
           <div className="mt-4 pt-3 border-t border-neutral-800">
             {!isSeekingSwap ? (
@@ -742,16 +783,16 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                     className="w-full py-2 px-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 text-xs font-bold flex items-center justify-center gap-2 transition"
                   >
                     <Repeat className="w-4 h-4 text-amber-400" />
-                    <span>🔄 Нужна замена / Отдать смену на биржу</span>
+                    <span>{t.shiftModal.swapRequestBtn}</span>
                   </button>
                 ) : (
                   <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-600/50 space-y-2">
                     <span className="text-xs text-amber-300 font-semibold block">
-                      Причина или заметка для коллег:
+                      {t.shiftModal.swapReasonLabel}
                     </span>
                     <input
                       type="text"
-                      placeholder="Например: Семейные обстоятельства, подмените!"
+                      placeholder={t.shiftModal.swapReasonPlaceholder}
                       value={swapNote}
                       onChange={(e) => setSwapNote(e.target.value)}
                       className="w-full bg-neutral-900 border border-amber-600/40 text-white rounded-lg p-2 text-xs"
@@ -760,20 +801,26 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
                       <button
                         type="button"
                         onClick={async () => {
-                          await onSwapAction(existingShift.id, 'request', swapNote);
-                          setShowSwapPrompt(false);
-                          onClose();
+                          setSaveError('');
+                          try {
+                            await onSwapAction(existingShift.id, 'request', swapNote);
+                            setShowSwapPrompt(false);
+                            onClose();
+                          } catch (err: any) {
+                            triggerHaptic('error');
+                            setSaveError(err?.message || t.shiftModal.errorSwapping);
+                          }
                         }}
                         className="flex-1 py-1.5 bg-amber-500 text-black font-bold text-xs rounded-lg hover:bg-amber-400 transition"
                       >
-                        Выставить на биржу
+                        {t.shiftModal.putOnSwapBtn}
                       </button>
                       <button
                         type="button"
                         onClick={() => setShowSwapPrompt(false)}
                         className="px-3 py-1.5 text-xs text-neutral-400 hover:text-white"
                       >
-                        Отмена
+                        {t.common.cancel}
                       </button>
                     </div>
                   </div>
@@ -782,26 +829,38 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
             ) : (
               <div className="p-3 rounded-xl bg-amber-950/50 border border-amber-500/60 flex items-center justify-between">
                 <div className="text-xs text-amber-300">
-                  <span className="font-bold">⚠️ Смена на бирже!</span>
-                  <div className="text-[11px] text-amber-400/80">Коллеги видят запрос на подмену</div>
+                  <span className="font-bold">{t.shiftModal.swapOnMarketTitle}</span>
+                  <div className="text-[11px] text-amber-400/80">{t.shiftModal.swapOnMarketStatus}</div>
                 </div>
                 <button
                   type="button"
                   onClick={async () => {
-                    await onSwapAction(existingShift.id, 'cancel');
-                    onClose();
+                    setSaveError('');
+                    try {
+                      await onSwapAction(existingShift.id, 'cancel');
+                      onClose();
+                    } catch (err: any) {
+                      triggerHaptic('error');
+                      setSaveError(err?.message || t.shiftModal.errorCancelSwap);
+                    }
                   }}
                   className="px-3 py-1.5 bg-neutral-800 text-amber-300 text-xs font-semibold rounded-lg hover:bg-neutral-700 transition"
                 >
-                  Отозвать
+                  {t.shiftModal.cancelSwapBtn}
                 </button>
               </div>
             )}
           </div>
         )}
 
-        {/* Primary Action Button: "💾 Сохранить смену" matching Screen 2 */}
+        {/* Primary Action Button */}
         <div className="mt-5 space-y-2">
+          {saveError && (
+            <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/50 text-rose-200 text-xs font-semibold whitespace-pre-line break-words">
+              {saveError}
+            </div>
+          )}
+
           <button
             type="button"
             onClick={handleSave}
@@ -809,20 +868,26 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
             className="w-full py-3.5 rounded-2xl bg-[#10B981] hover:bg-emerald-600 active:scale-[0.99] text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/30 transition cursor-pointer"
           >
             <CheckCircle2 className="w-5 h-5" />
-            <span>{isSaving ? 'Сохранение...' : '💾 Сохранить смену'}</span>
+            <span>{isSaving ? t.common.saving : t.shiftModal.saveBtn}</span>
           </button>
 
           {existingShift && (
             <button
               type="button"
               onClick={async () => {
-                triggerHaptic('warning');
-                await onDelete(existingShift.id);
-                onClose();
+                setSaveError('');
+                try {
+                  triggerHaptic('warning');
+                  await onDelete(existingShift.id);
+                  onClose();
+                } catch (err: any) {
+                  triggerHaptic('error');
+                  setSaveError(err?.message || t.shiftModal.errorDeleting);
+                }
               }}
               className="w-full py-2 text-xs font-semibold text-rose-400 hover:text-rose-300 flex items-center justify-center gap-1.5 transition cursor-pointer"
             >
-              <Trash2 className="w-3.5 h-3.5" /> Удалить запись
+              <Trash2 className="w-3.5 h-3.5" /> {t.shiftModal.deleteBtn}
             </button>
           )}
         </div>

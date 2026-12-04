@@ -9,6 +9,9 @@ import { triggerHaptic } from '../lib/telegram';
 import { PlannedShiftModal } from './PlannedShiftModal';
 import { normalizeRateType } from '../services/supabaseService';
 import { getPointColorTheme } from '../lib/pointColors';
+import { getCurrencySymbol } from '../lib/currency';
+import { useLanguage } from '../contexts/LanguageContext';
+import { pluralize } from '../lib/i18n';
 import confetti from 'canvas-confetti';
 
 interface TeamScheduleTabProps {
@@ -51,20 +54,8 @@ interface TeamScheduleTabProps {
   onResetPattern?: (resetData: { month: string; target_user_id?: string }) => Promise<void>;
   onOpenReportModal?: () => void;
   onUpdateWorkplaceScheduleMode?: (mode: ScheduleMode) => Promise<void>;
+  onViewingMonthChange?: (monthStr: string) => void;
 }
-
-const MONTH_NAMES = [
-  'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
-  'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'
-];
-
-const MONTH_NAMES_SHORT = [
-  'янв', 'фев', 'мар', 'апр', 'май', 'июн',
-  'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'
-];
-
-const WEEKDAY_NAMES = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
-const WEEKDAYS_HEADER = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 
 export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
   plannedShifts,
@@ -85,10 +76,13 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
   onResetPattern,
   onOpenReportModal,
   onUpdateWorkplaceScheduleMode,
+  onViewingMonthChange,
 }) => {
+  const { lang, locale, t } = useLanguage();
   const [scheduleMode, setScheduleMode] = useState<ScheduleMode>(
     currentUser?.schedule_mode || 'weekly'
   );
+  const currentCurrencySymbol = getCurrencySymbol(currentUser?.currency);
 
   // Offset for Week View
   const [weekOffset, setWeekOffset] = useState(0);
@@ -136,12 +130,14 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
     try {
       setIsSwapping(shiftId);
       triggerHaptic('success');
-      await onRequestSwap(shiftId, 'Ищу замену на эту смену');
-      setSwapToastMessage(`Смена ${shiftDate ? `за ${shiftDate}` : ''} успешно выставлена на биржу подмен!`);
+      await onRequestSwap(shiftId, t.teamSchedule.defaultSwapNote);
+      setSwapToastMessage(
+        `${t.teamSchedule.swapAddedPrefix} ${shiftDate ? `${t.teamSchedule.swapAddedOnWord} ${shiftDate} ` : ''}${t.teamSchedule.swapAddedSuffix}`
+      );
       setTimeout(() => setSwapToastMessage(null), 3500);
     } catch (err: any) {
       console.error(err);
-      setSwapToastMessage(err.message || 'Ошибка при выставлении смены на биржу');
+      setSwapToastMessage(err.message || t.teamSchedule.swapErrorToast);
       setTimeout(() => setSwapToastMessage(null), 3500);
     } finally {
       setIsSwapping(null);
@@ -153,7 +149,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
       setIsSwapping(shiftId);
       triggerHaptic('light');
       await onCancelSwap(shiftId);
-      setSwapToastMessage('Смена отозвана с биржи подмен');
+      setSwapToastMessage(t.teamSchedule.swapCancelledToast);
       setTimeout(() => setSwapToastMessage(null), 3000);
     } catch (err: any) {
       console.error(err);
@@ -170,11 +166,11 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
         confetti({ particleCount: 35, spread: 60, origin: { y: 0.7 } });
       } catch (e) {}
       await onTakeSwap(shiftId);
-      setSwapToastMessage('🤝 Вы успешно забрали смену себе!');
+      setSwapToastMessage(t.teamSchedule.swapTakenToast);
       setTimeout(() => setSwapToastMessage(null), 3500);
     } catch (err: any) {
       console.error(err);
-      setSwapToastMessage(err.message || 'Не удалось забрать смену');
+      setSwapToastMessage(err.message || t.teamSchedule.swapTakeErrorToast);
       setTimeout(() => setSwapToastMessage(null), 3500);
     } finally {
       setIsSwapping(null);
@@ -202,10 +198,13 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
   // Sync pattern generator user & close day drawer when switching active point
   useEffect(() => {
     setSelectedMonthDate(null);
-    if (currentUser?.id) {
+    const hasCurrentInTeam = Boolean(currentUser?.id && teamMembers.some((m) => m.id === currentUser.id));
+    if (hasCurrentInTeam && currentUser?.id) {
       setPatternUserId(currentUser.id);
     } else if (teamMembers[0]?.id) {
       setPatternUserId(teamMembers[0].id);
+    } else if (currentUser?.id) {
+      setPatternUserId(currentUser.id);
     }
   }, [currentUser?.id, currentUser?.workplace_code]);
 
@@ -214,7 +213,8 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
       teamMembers.length > 0 &&
       !teamMembers.some((m) => m.id === patternUserId)
     ) {
-      setPatternUserId(currentUser?.id || teamMembers[0].id);
+      const hasCurrentInTeam = Boolean(currentUser?.id && teamMembers.some((m) => m.id === currentUser.id));
+      setPatternUserId(hasCurrentInTeam && currentUser?.id ? currentUser.id : teamMembers[0].id);
     }
   }, [teamMembers, patternUserId, currentUser?.id]);
 
@@ -236,17 +236,26 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
     const m = String(d.getMonth() + 1).padStart(2, '0');
     const dayNumStr = String(d.getDate()).padStart(2, '0');
     const dateStr = `${y}-${m}-${dayNumStr}`;
-    const dayName = WEEKDAY_NAMES[d.getDay()];
+    const dayName = t.dates.weekdaysSunFirst[d.getDay()];
     const dayNum = d.getDate();
     return { dateStr, dayName, dayNum, fullDate: d };
   });
 
-  const rangeStart = `${weekDays[0].dayNum} ${MONTH_NAMES_SHORT[weekDays[0].fullDate.getMonth()]}`;
-  const rangeEnd = `${weekDays[weekDays.length - 1].dayNum} ${MONTH_NAMES_SHORT[weekDays[weekDays.length - 1].fullDate.getMonth()]}`;
+  const rangeStart = `${weekDays[0].dayNum} ${t.dates.monthsShort[weekDays[0].fullDate.getMonth()]}`;
+  const rangeEnd = `${weekDays[weekDays.length - 1].dayNum} ${t.dates.monthsShort[weekDays[weekDays.length - 1].fullDate.getMonth()]}`;
 
-  // Filter planned shifts strictly by active mode to isolate weekly vs fixed schedules
-  const activeWeeklyShifts = plannedShifts.filter((s) => s.schedule_type === 'weekly' || !s.schedule_type);
-  const activeFixedShifts = plannedShifts.filter((s) => s.schedule_type === 'fixed');
+  const activeWeeklyMonthStr = weekDays[3]?.dateStr.slice(0, 7) || currentMonthStr;
+  const activeViewingMonthStr = scheduleMode === 'fixed' ? currentMonthStr : activeWeeklyMonthStr;
+
+  useEffect(() => {
+    if (onViewingMonthChange && activeViewingMonthStr) {
+      onViewingMonthChange(activeViewingMonthStr);
+    }
+  }, [activeViewingMonthStr, onViewingMonthChange]);
+
+  // Show ALL point shifts (both weekly planned and fixed/actual shifts) across all employees of the point
+  const activeWeeklyShifts = plannedShifts;
+  const activeFixedShifts = plannedShifts;
 
   // Calculate planned earnings for active user on viewing week (Weekly View)
   const viewingWeekDates = new Set(weekDays.map((w) => w.dateStr));
@@ -254,7 +263,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
   let userWeekPlannedHours = 0;
 
   activeWeeklyShifts.forEach((ps) => {
-    if (ps.user_id === currentUser?.id && viewingWeekDates.has(ps.date) && !ps.is_day_off) {
+    if (isUserOwnShift(ps, currentUser) && viewingWeekDates.has(ps.date) && !ps.is_day_off) {
       userWeekPlannedEarnings += ps.planned_earned || 0;
       userWeekPlannedHours += ps.hours_worked || 0;
     }
@@ -266,7 +275,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
   let userMonthPlannedShiftsCount = 0;
 
   activeFixedShifts.forEach((ps) => {
-    if (ps.user_id === currentUser?.id && ps.date.startsWith(currentMonthStr) && !ps.is_day_off) {
+    if (isUserOwnShift(ps, currentUser) && ps.date.startsWith(currentMonthStr) && !ps.is_day_off) {
       userMonthPlannedEarnings += ps.planned_earned || 0;
       userMonthPlannedHours += ps.hours_worked || 0;
       userMonthPlannedShiftsCount += 1;
@@ -418,7 +427,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
     triggerHaptic('medium');
 
     const workplaceCode = currentUser?.workplace_code || 'CHASPIK';
-    const workplaceName = currentUser?.workplace_name || 'Точка';
+    const workplaceName = currentUser?.workplace_name || t.common.point;
 
     let periodLabel = '';
     let targetShifts: PlannedShift[] = [];
@@ -428,16 +437,16 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
       const endDay = weekDays[6];
       const startStr = `${String(startDay.dayNum).padStart(2, '0')}.${String(startDay.fullDate.getMonth() + 1).padStart(2, '0')}.${startDay.fullDate.getFullYear()}`;
       const endStr = `${String(endDay.dayNum).padStart(2, '0')}.${String(endDay.fullDate.getMonth() + 1).padStart(2, '0')}.${endDay.fullDate.getFullYear()}`;
-      periodLabel = `${startStr} – ${endStr} (Текущая неделя)`;
+      periodLabel = `${startStr} – ${endStr} (${t.teamSchedule.exportPeriodWeekTag})`;
 
       const viewingDates = new Set(weekDays.map((w) => w.dateStr));
       targetShifts = plannedShifts.filter(
-        (s) => (s.schedule_type === 'weekly' || !s.schedule_type) && viewingDates.has(s.date) && !s.is_day_off
+        (s) => viewingDates.has(s.date) && !s.is_day_off
       );
     } else {
-      periodLabel = `${MONTH_NAMES[monthDate.getMonth()]} ${monthDate.getFullYear()} (Текущий месяц)`;
+      periodLabel = `${t.dates.monthsNominative[monthDate.getMonth()]} ${monthDate.getFullYear()} (${t.teamSchedule.exportPeriodMonthTag})`;
       targetShifts = plannedShifts.filter(
-        (s) => s.schedule_type === 'fixed' && s.date.startsWith(currentMonthStr) && !s.is_day_off
+        (s) => s.date.startsWith(currentMonthStr) && !s.is_day_off
       );
     }
 
@@ -452,21 +461,11 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
       return nameA.localeCompare(nameB);
     });
 
-    const RUSSIAN_DAY_OF_WEEK = [
-      'Воскресенье',
-      'Понедельник',
-      'Вторник',
-      'Среда',
-      'Четверг',
-      'Пятница',
-      'Суббота',
-    ];
-
     const getDayOfWeekName = (dateStr: string) => {
       const parts = dateStr.split('-').map(Number);
       if (parts.length === 3) {
         const dt = new Date(parts[0], parts[1] - 1, parts[2]);
-        return RUSSIAN_DAY_OF_WEEK[dt.getDay()] || '';
+        return t.dates.weekdaysFullSunFirst[dt.getDay()] || '';
       }
       return '';
     };
@@ -498,8 +497,8 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
       );
       const isCurrent = !!(currentUser && (currentUser.id === s.user_id || currentUser.username === s.user_id || currentUser.username === s.user_name));
 
-      const employeeName = member?.name || (isCurrent ? currentUser?.name : undefined) || s.user_name || 'Сотрудник';
-      const roleTitle = member?.role_title || (isCurrent ? currentUser?.role_title : undefined) || s.role_title || 'Сотрудник';
+      const employeeName = member?.name || (isCurrent ? currentUser?.name : undefined) || s.user_name || t.common.employee;
+      const roleTitle = member?.role_title || (isCurrent ? currentUser?.role_title : undefined) || s.role_title || t.common.employee;
       const timeRange = `${s.start_time || '12:00'} – ${s.end_time || '00:00'}`;
 
       let hours = s.hours_worked;
@@ -514,7 +513,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
 
       totalPlannedHours += hours;
       const roundedHours = Math.round(hours * 10) / 10;
-      const formattedHours = String(roundedHours).replace('.', ',');
+      const formattedHours = lang === 'en' ? String(roundedHours) : String(roundedHours).replace('.', ',');
       const dateFormatted = formatRuDate(s.date);
       const dayName = getDayOfWeekName(s.date);
 
@@ -542,24 +541,31 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
     });
 
     const roundedTotalHours = Math.round(totalPlannedHours * 10) / 10;
-    const formattedTotalHours = String(roundedTotalHours).replace('.', ',');
+    const formattedTotalHours = lang === 'en' ? String(roundedTotalHours) : String(roundedTotalHours).replace('.', ',');
     const safeCode = workplaceCode.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
     const safePeriod =
       scheduleMode === 'weekly'
-        ? `nedelya_${weekDays[0].dateStr}_${weekDays[6].dateStr}`
-        : `mesyac_${currentMonthStr}`;
+        ? `week_${weekDays[0].dateStr}_${weekDays[6].dateStr}`
+        : `month_${currentMonthStr}`;
 
     if (exportFormat === 'csv') {
       // Standard CSV format with UTF-8 BOM
       const csvLines: string[] = [
-        'График смен команды',
-        `Код точки:;${escapeCsv(workplaceCode)}`,
-        `Точка:;${escapeCsv(workplaceName)}`,
-        `Период:;${escapeCsv(periodLabel)}`,
+        t.teamSchedule.exportHeading,
+        `${t.teamSchedule.exportColPointCode};${escapeCsv(workplaceCode)}`,
+        `${t.teamSchedule.exportColPoint};${escapeCsv(workplaceName)}`,
+        `${t.teamSchedule.exportColPeriod};${escapeCsv(periodLabel)}`,
         '',
-        'Дата;День недели;Сотрудник;Должность;Время смены (начало – конец);Часов по плану',
+        [
+          t.teamSchedule.exportColDate,
+          t.teamSchedule.exportColWeekday,
+          t.teamSchedule.exportColEmployee,
+          t.teamSchedule.exportColRole,
+          t.teamSchedule.exportColTimeRange,
+          t.teamSchedule.exportColPlanHours,
+        ].join(';'),
         ...csvDataRows,
-        `Итого часов по плану;;;;;${escapeCsv(formattedTotalHours)}`,
+        `${t.teamSchedule.exportTotalHoursRow};;;;;${escapeCsv(formattedTotalHours)}`,
       ];
 
       const csvContent = csvLines.join('\r\n');
@@ -567,7 +573,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `grafik_komandy_${safeCode}_${safePeriod}.csv`;
+      link.download = `team_schedule_${safeCode}_${safePeriod}.csv`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -577,26 +583,33 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
       const wb = XLSX.utils.book_new();
 
       const wsAoa: any[][] = [
-        ['График смен команды — ЧасПик', '', '', '', '', ''],
-        ['Код точки:', workplaceCode, '', '', '', ''],
-        ['Точка:', workplaceName, '', '', '', ''],
-        ['Период:', periodLabel, '', '', '', ''],
+        [t.teamSchedule.exportHeadingXlsx, '', '', '', '', ''],
+        [t.teamSchedule.exportColPointCode, workplaceCode, '', '', '', ''],
+        [t.teamSchedule.exportColPoint, workplaceName, '', '', '', ''],
+        [t.teamSchedule.exportColPeriod, periodLabel, '', '', '', ''],
         [],
-        ['Дата', 'День недели', 'Сотрудник', 'Должность', 'Время смены (начало – конец)', 'Часов по плану'],
+        [
+          t.teamSchedule.exportColDate,
+          t.teamSchedule.exportColWeekday,
+          t.teamSchedule.exportColEmployee,
+          t.teamSchedule.exportColRole,
+          t.teamSchedule.exportColTimeRange,
+          t.teamSchedule.exportColPlanHours,
+        ],
         ...excelRowsData,
-        ['Итого часов по плану:', '', '', '', '', roundedTotalHours],
+        [t.teamSchedule.exportTotalHoursRow, '', '', '', '', roundedTotalHours],
       ];
 
       const ws = XLSX.utils.aoa_to_sheet(wsAoa);
 
       // Set explicit column widths for perfect readability in all office suites
       ws['!cols'] = [
-        { wch: 14 }, // Дата
-        { wch: 16 }, // День недели
-        { wch: 26 }, // Сотрудник
-        { wch: 22 }, // Должность
-        { wch: 22 }, // Время смены
-        { wch: 16 }, // Часов по плану
+        { wch: 14 },
+        { wch: 16 },
+        { wch: 26 },
+        { wch: 22 },
+        { wch: 24 },
+        { wch: 16 },
       ];
 
       // Merge header title and total label
@@ -606,7 +619,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
         { s: { r: totalRowIdx, c: 0 }, e: { r: totalRowIdx, c: 4 } },
       ];
 
-      XLSX.utils.book_append_sheet(wb, ws, 'График смен');
+      XLSX.utils.book_append_sheet(wb, ws, t.teamSchedule.exportSheetSchedule);
 
       const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
       const blob = new Blob([wbout], {
@@ -615,7 +628,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `grafik_komandy_${safeCode}_${safePeriod}.xlsx`;
+      link.download = `team_schedule_${safeCode}_${safePeriod}.xlsx`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -645,8 +658,11 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
         spread: 70,
         origin: { y: 0.7 },
       });
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      triggerHaptic('error');
+      setSwapToastMessage(err?.message || t.teamSchedule.genErrorToast);
+      setTimeout(() => setSwapToastMessage(null), 4500);
     } finally {
       setIsGenerating(false);
     }
@@ -667,38 +683,45 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
         month: currentMonthStr,
         target_user_id: patternUserId || currentUser?.id,
       });
-      const monthName = MONTH_NAMES[monthDate.getMonth()] || currentMonthStr;
-      setResetToastMessage(`Сетка смен за ${monthName} успешно сброшена`);
+      const monthName = t.dates.monthsNominative[monthDate.getMonth()] || currentMonthStr;
+      setResetToastMessage(`${t.teamSchedule.resetDonePrefix} ${monthName} ${t.teamSchedule.resetDoneSuffix}`);
       setTimeout(() => setResetToastMessage(null), 3500);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      alert('Не удалось сбросить смены');
+      triggerHaptic('error');
+      setSwapToastMessage(err?.message || t.teamSchedule.resetErrorToast);
+      setTimeout(() => setSwapToastMessage(null), 4500);
     } finally {
       setIsResetting(false);
     }
   };
 
   const getCycleOptions = () => {
+    const workLabel = (n: number) =>
+      lang === 'en' ? `${n} ${t.teamSchedule.genDayWorkOrdinal}` : `${n}${t.teamSchedule.genDayWorkOrdinal}`;
+    const offLabel = (n: number) =>
+      lang === 'en' ? `${n} ${t.teamSchedule.genDayOffOrdinal}` : `${n}${t.teamSchedule.genDayOffOrdinal}`;
+
     if (selectedPattern === '2/2') {
       return [
-        { value: 1, label: '1-й день смены' },
-        { value: 2, label: '2-й день смены' },
-        { value: 3, label: '1-й день отдыха' },
-        { value: 4, label: '2-й день отдыха' },
+        { value: 1, label: workLabel(1) },
+        { value: 2, label: workLabel(2) },
+        { value: 3, label: offLabel(1) },
+        { value: 4, label: offLabel(2) },
       ];
     }
     if (selectedPattern === '3/3') {
       return [
-        { value: 1, label: '1-й день смены' },
-        { value: 2, label: '2-й день смены' },
-        { value: 3, label: '3-й день смены' },
-        { value: 4, label: '1-й день отдыха' },
-        { value: 5, label: '2-й день отдыха' },
-        { value: 6, label: '3-й день отдыха' },
+        { value: 1, label: workLabel(1) },
+        { value: 2, label: workLabel(2) },
+        { value: 3, label: workLabel(3) },
+        { value: 4, label: offLabel(1) },
+        { value: 5, label: offLabel(2) },
+        { value: 6, label: offLabel(3) },
       ];
     }
     return [
-      { value: 1, label: 'С понедельника по пятницу' }
+      { value: 1, label: t.teamSchedule.genMonFriLabel }
     ];
   };
 
@@ -713,10 +736,10 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <h2 className="text-lg font-extrabold text-gray-900 dark:text-white font-sans flex items-center gap-1.5">
-              <span>👥 Команда и график</span>
+              <span>{t.teamSchedule.title}</span>
             </h2>
             <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-950/80 text-blue-700 dark:text-blue-300 border border-blue-300 dark:border-blue-800">
-              ПЛАН
+              {t.calendar.planBadge}
             </span>
           </div>
 
@@ -732,7 +755,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                       onSwitchPoint(target);
                     }
                   }}
-                  aria-label="Выбор точки для графика команды"
+                  aria-label={t.teamSchedule.selectPointAria}
                   className="text-xs font-bold px-2.5 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-200 border border-teal-200 dark:border-teal-800 cursor-pointer"
                 >
                   {linkedAccounts.map((acc) => (
@@ -760,17 +783,17 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
             className="flex-1 py-2.5 px-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm shadow-emerald-600/20 transition cursor-pointer"
           >
             <FileSpreadsheet className="w-4 h-4" />
-            <span>📥 Скачать график команды (Excel)</span>
+            <span>{t.teamSchedule.exportExcelBtn}</span>
           </button>
 
           <button
             type="button"
             onClick={() => handleExportTeamSchedule('csv')}
-            title="Выгрузить в формате CSV (текстовый табель)"
+            title={t.teamSchedule.exportCsvTitle}
             className="py-2.5 px-3 rounded-2xl bg-gray-100 hover:bg-gray-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 active:scale-[0.99] text-gray-700 dark:text-gray-300 font-extrabold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer border border-gray-200 dark:border-neutral-700"
           >
             <FileText className="w-3.5 h-3.5" />
-            <span>CSV</span>
+            <span>{t.teamSchedule.exportCsvBtn}</span>
           </button>
         </div>
 
@@ -778,7 +801,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
         {exportToast && (
           <div className="p-2.5 rounded-xl bg-emerald-500 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-md animate-in fade-in duration-200">
             <CheckCircle2 className="w-4 h-4" />
-            <span>📥 График команды успешно выгружен!</span>
+            <span>{t.teamSchedule.exportSuccessToast}</span>
           </div>
         )}
       </div>
@@ -793,7 +816,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
               : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
           }`}
         >
-          <span>🗓 Недельный график</span>
+          <span>{t.teamSchedule.modeWeekly}</span>
         </button>
 
         <button
@@ -804,7 +827,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
               : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
           }`}
         >
-          <span>📌 Фиксированная сетка</span>
+          <span>{t.teamSchedule.modeFixed}</span>
         </button>
       </div>
 
@@ -815,10 +838,10 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
             <div className="min-w-0">
               <div className="font-bold text-teal-900 dark:text-teal-200 flex items-center gap-1.5">
                 <Store className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 flex-shrink-0" />
-                <span className="truncate">{currentUser.workplace_name || 'Ваша точка'}</span>
+                <span className="truncate">{currentUser.workplace_name || t.teamSchedule.inviteBannerTitle}</span>
               </div>
               <div className="text-[11px] text-teal-700 dark:text-teal-300 mt-0.5">
-                Код для коллег: <b className="font-mono">{currentUser.workplace_code}</b>
+                {t.teamSchedule.inviteBannerSub} <b className="font-mono">{currentUser.workplace_code}</b>
               </div>
             </div>
 
@@ -828,13 +851,13 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                 onClick={() => {
                   triggerHaptic('light');
                   navigator.clipboard.writeText(
-                    `Подключайся к нашей точке в ЧасПик!\nКод точки: ${currentUser.workplace_code}`
+                    `${t.teamSchedule.copyInviteMsg} ${currentUser.workplace_code}`
                   );
                 }}
                 className="px-2.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-semibold text-[11px] transition shadow-xs cursor-pointer inline-flex items-center gap-1"
               >
                 <Copy className="w-3 h-3" />
-                <span>Скопировать код</span>
+                <span>{t.teamSchedule.copyInviteBtn}</span>
               </button>
             </div>
           </div>
@@ -880,7 +903,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-xl text-[11px] font-bold border border-dashed border-teal-400 dark:border-teal-700 text-teal-700 dark:text-teal-300 hover:bg-teal-100/60 dark:hover:bg-teal-900/40 transition cursor-pointer"
                 >
                   <Plus className="w-3 h-3" />
-                  <span>Точка</span>
+                  <span>{t.teamSchedule.addPointChipBtn}</span>
                 </button>
               )}
             </div>
@@ -898,18 +921,18 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
             <div>
               <div className="text-xs text-blue-800 dark:text-blue-300 font-bold flex items-center gap-1">
                 <Sparkles className="w-3.5 h-3.5 text-blue-500" />
-                План зарплаты за эту неделю:
+                {t.teamSchedule.weekPlanSalaryTitle}
               </div>
               <div className="text-xs text-blue-600 dark:text-blue-400 mt-0.5">
-                {userWeekPlannedHours}ч работы по графику
+                {userWeekPlannedHours}{t.common.hoursShort} {t.teamSchedule.hoursScheduledSuffix}
               </div>
             </div>
             <div className="text-right">
               <span className="text-base font-extrabold text-blue-700 dark:text-blue-300 font-mono">
-                ~ {userWeekPlannedEarnings.toLocaleString('ru-RU')} ₽
+                ~ {userWeekPlannedEarnings.toLocaleString(locale)} {currentCurrencySymbol}
               </span>
               <span className="text-[10px] text-blue-500 block font-medium">
-                (Не влияет на баланс)
+                {t.teamSchedule.doesNotAffectBalance}
               </span>
             </div>
           </div>
@@ -918,7 +941,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
           {approvedToast && (
             <div className="p-3 rounded-xl bg-emerald-500 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg animate-in fade-in duration-200">
               <CheckCircle2 className="w-4 h-4" />
-              <span>✅ График на неделю успешно сохранен и утвержден!</span>
+              <span>{t.teamSchedule.weeklyApprovedToast}</span>
             </div>
           )}
 
@@ -930,6 +953,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                 setWeekOffset((prev) => prev - 1);
               }}
               className="p-1.5 rounded-xl text-gray-500 hover:bg-gray-100 dark:hover:bg-neutral-800 transition"
+              title={t.teamSchedule.prevWeekTitle}
             >
               <ChevronLeft className="w-5 h-5" />
             </button>
@@ -939,7 +963,9 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                 {rangeStart} – {rangeEnd}
               </div>
               <div className="text-[11px] text-gray-400">
-                {weekOffset === 0 ? 'Текущая неделя' : weekOffset > 0 ? `+${weekOffset} нед.` : `${weekOffset} нед.`}
+                {weekOffset === 0
+                  ? t.teamSchedule.currentWeekLabel
+                  : `${weekOffset > 0 ? `+${weekOffset}` : weekOffset} ${t.teamSchedule.weekUnit}`}
               </div>
             </div>
 
@@ -949,6 +975,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                 setWeekOffset((prev) => prev + 1);
               }}
               className="p-1.5 rounded-xl text-gray-500 hover:bg-gray-100 dark:hover:bg-neutral-800 transition"
+              title={t.teamSchedule.nextWeekTitle}
             >
               <ChevronRight className="w-5 h-5" />
             </button>
@@ -961,7 +988,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                 (s) => s.date === day.dateStr && !s.is_day_off
               );
               const hasSwapSeeking = dayPlannedShifts.some((s) => s.swap_status === 'seeking_swap');
-              const isCurrentUserWorking = dayPlannedShifts.some((s) => s.user_id === currentUser?.id);
+              const isCurrentUserWorking = dayPlannedShifts.some((s) => isUserOwnShift(s, currentUser));
 
               return (
                 <div
@@ -979,7 +1006,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                       </span>
                       {isCurrentUserWorking && (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-300 dark:border-blue-800">
-                          Моя смена в плане
+                          {t.teamSchedule.myPlannedShiftBadge}
                         </span>
                       )}
                     </div>
@@ -989,7 +1016,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                       onClick={() => handleOpenAddModal(day.dateStr)}
                       className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white rounded-xl text-xs font-bold flex items-center gap-1 transition shadow-xs cursor-pointer"
                     >
-                      <Plus className="w-3.5 h-3.5" /> Добавить
+                      <Plus className="w-3.5 h-3.5" /> {t.teamSchedule.addBtn}
                     </button>
                   </div>
 
@@ -1016,10 +1043,10 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                                 <span className="text-base">👤</span>
                                 <div>
                                   <span className="font-bold text-gray-900 dark:text-gray-100">
-                                    {shift.user_name || 'Сотрудник'}
+                                    {shift.user_name || t.common.employee}
                                   </span>
                                   <span className="text-gray-400 ml-1">
-                                    ({shift.role_title || 'Смена'}):
+                                    ({shift.role_title || t.teamSchedule.shiftFallback}):
                                   </span>
                                 </div>
                               </div>
@@ -1029,7 +1056,8 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                                   {shift.start_time} – {shift.end_time}
                                 </span>
                                 <span className="text-[10px] text-blue-600 dark:text-blue-400 font-mono">
-                                  ~ {getShiftEarned(shift).toLocaleString('ru-RU')} ₽
+                                  ~ {getShiftEarned(shift).toLocaleString(locale)}{' '}
+                                  {getCurrencySymbol(shift.currency || teamMembers.find((m) => m.id === shift.user_id)?.currency || currentUser?.currency)}
                                 </span>
                               </div>
                             </div>
@@ -1042,7 +1070,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                                 <div className="flex items-start gap-1.5 text-xs text-amber-800 dark:text-amber-300 mb-2">
                                   <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
                                   <div>
-                                    <span className="font-bold">🔄 На бирже подмен</span>
+                                    <span className="font-bold">{t.teamSchedule.onSwapBoardTitle}</span>
                                     {shift.swap_note && (
                                       <div className="text-[11px] text-amber-700 dark:text-amber-400 italic">
                                         «{shift.swap_note}»
@@ -1057,7 +1085,11 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                                     disabled={isSwapping === shift.id}
                                     className="w-full py-1.5 text-xs font-semibold rounded-lg bg-neutral-200 dark:bg-neutral-700 text-gray-800 dark:text-gray-200 hover:bg-neutral-300 transition"
                                   >
-                                    <span>{isSwapping === shift.id ? 'Отзываем...' : '❌ Отозвать смену с биржи'}</span>
+                                    <span>
+                                      {isSwapping === shift.id
+                                        ? t.teamSchedule.withdrawingSwapBtn
+                                        : t.teamSchedule.withdrawSwapBtn}
+                                    </span>
                                   </button>
                                 ) : (
                                   <button
@@ -1066,7 +1098,11 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                                     className="w-full py-2 text-xs font-extrabold rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-98 text-black shadow flex items-center justify-center gap-1.5 transition"
                                   >
                                     <Handshake className="w-4 h-4" />
-                                    <span>{isSwapping === shift.id ? 'Забираем...' : '🤝 Забрать смену себе'}</span>
+                                    <span>
+                                      {isSwapping === shift.id
+                                        ? t.teamSchedule.takingSwapBtn
+                                        : t.teamSchedule.takeSwapBtn}
+                                    </span>
                                   </button>
                                 )}
                               </div>
@@ -1083,7 +1119,11 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                                   className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1 cursor-pointer"
                                 >
                                   <Repeat className="w-3 h-3" />
-                                  <span>{isSwapping === shift.id ? 'Отправка...' : 'Отдать на биржу'}</span>
+                                  <span>
+                                    {isSwapping === shift.id
+                                      ? t.teamSchedule.sendingSwapBtn
+                                      : t.teamSchedule.putOnSwapShortBtn}
+                                  </span>
                                 </button>
                               </div>
                             )}
@@ -1093,7 +1133,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                     </div>
                   ) : (
                     <div className="py-2 text-center text-xs text-gray-400">
-                      Выходной день точки / нет запланированных смен
+                      {t.teamSchedule.dayOffPointEmpty}
                     </div>
                   )}
                 </div>
@@ -1108,7 +1148,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
               className="w-full py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 transition cursor-pointer"
             >
               <Check className="w-5 h-5" />
-              <span>💾 Сохранить и утвердить график на неделю</span>
+              <span>{t.teamSchedule.approveWeeklyBtn}</span>
             </button>
           </div>
         </div>
@@ -1122,29 +1162,41 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
             <div>
               <div className="text-xs text-blue-800 dark:text-blue-300 font-bold flex items-center gap-1">
                 <Sparkles className="w-3.5 h-3.5 text-blue-500" />
-                План зарплаты за {MONTH_NAMES[gridMonth].toLowerCase()}:
+                {t.teamSchedule.monthPlanSalaryPrefix}{' '}
+                {lang === 'en'
+                  ? t.dates.monthsNominative[gridMonth]
+                  : t.dates.monthsNominative[gridMonth].toLowerCase()}
+                :
               </div>
               <div className="text-xs text-blue-600 dark:text-blue-400 mt-0.5">
-                {userMonthPlannedShiftsCount} смен ({userMonthPlannedHours}ч работы по сетке)
+                {userMonthPlannedShiftsCount}{' '}
+                {pluralize(lang, userMonthPlannedShiftsCount, {
+                  ruOne: t.plurals.shiftOne,
+                  ruFew: t.plurals.shiftFew,
+                  ruMany: t.plurals.shiftMany,
+                  enOne: t.plurals.shiftOne,
+                  enMany: t.plurals.shiftMany,
+                })}{' '}
+                ({userMonthPlannedHours}{t.common.hoursShort} {t.teamSchedule.hoursOnGridSuffix})
               </div>
             </div>
             <div className="text-right">
               <span className="text-base font-extrabold text-blue-700 dark:text-blue-300 font-mono">
-                ~ {userMonthPlannedEarnings.toLocaleString('ru-RU')} ₽
+                ~ {userMonthPlannedEarnings.toLocaleString(locale)} {currentCurrencySymbol}
               </span>
               <span className="text-[10px] text-blue-500 block font-medium">
-                (Предварительный расчет)
+                {t.teamSchedule.preliminaryCalc}
               </span>
             </div>
           </div>
 
           {/* Pattern Generator Panel */}
           <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-gray-100 dark:border-neutral-800 shadow-sm space-y-3">
-            <div className="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-neutral-800">
-              <div className="flex items-center gap-1.5">
-                <Wand2 className="w-4 h-4 text-blue-500" />
-                <span className="text-xs font-extrabold text-gray-900 dark:text-white">
-                  Авто-генератор цикличного графика
+            <div className="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-neutral-800 gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Wand2 className="w-4 h-4 text-blue-500 flex-shrink-0" />
+                <span className="text-xs font-extrabold text-gray-900 dark:text-white truncate">
+                  {t.teamSchedule.generatorTitle}
                 </span>
               </div>
               <button
@@ -1152,17 +1204,17 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                 onClick={handleOpenResetConfirm}
                 disabled={isResetting}
                 className="px-2.5 py-1.5 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 text-rose-600 dark:text-rose-400 rounded-lg text-[10px] font-extrabold flex items-center gap-1 transition cursor-pointer active:scale-95"
-                title="Сбросить все запланированные смены за текущий месяц"
+                title={t.teamSchedule.genResetBtnTitle}
               >
                 <Trash2 className="w-3 h-3" />
-                <span>{isResetting ? 'Сброс...' : 'Сбросить сетку за месяц'}</span>
+                <span>{isResetting ? t.teamSchedule.genResettingBtn : t.teamSchedule.genResetBtn}</span>
               </button>
             </div>
 
             {/* Pattern Template Buttons */}
             <div>
               <label className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 block mb-1">
-                Шаблон циклической сетки:
+                {t.teamSchedule.genPatternLabel}
               </label>
               <div className="grid grid-cols-3 gap-2">
                 {(['2/2', '3/3', '5/2'] as FixedPattern[]).map((pat) => (
@@ -1189,7 +1241,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
             {/* Employee Selection */}
             <div>
               <label className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 block mb-1">
-                Сотрудник для заполнения:
+                {t.teamSchedule.genEmployeeLabel}
               </label>
               <select
                 value={patternUserId}
@@ -1198,7 +1250,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
               >
                 {teamMembers.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.name} {m.id === currentUser?.id ? '(Вы)' : ''}
+                    {m.name} {m.id === currentUser?.id ? `(${t.common.you})` : ''}
                   </option>
                 ))}
               </select>
@@ -1208,13 +1260,13 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
             <div className="p-3 bg-blue-50/70 dark:bg-blue-950/30 rounded-xl border border-blue-200/80 dark:border-blue-800/40 space-y-2">
               <div className="text-xs font-extrabold text-blue-900 dark:text-blue-200 flex items-center gap-1.5">
                 <Calendar className="w-4 h-4 text-blue-600" />
-                <span>📌 Выберите первый день и фазу цикла:</span>
+                <span>{t.teamSchedule.genPickStartHeader}</span>
               </div>
 
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <div>
                   <label className="text-[10px] font-bold text-blue-800 dark:text-blue-300 block mb-1">
-                    Начальная дата (любая дата):
+                    {t.teamSchedule.genStartDateLabel}
                   </label>
                   <input
                     type="date"
@@ -1227,7 +1279,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                 {selectedPattern !== '5/2' && (
                   <div>
                     <label className="text-[10px] font-bold text-blue-800 dark:text-blue-300 block mb-1">
-                      Какой это день по счёту в цикле?
+                      {t.teamSchedule.genCycleDayQuestion}
                     </label>
                     <select
                       value={dayInCycle}
@@ -1255,8 +1307,8 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
               <RefreshCw className={`w-4 h-4 ${isGenerating ? 'animate-spin' : ''}`} />
               <span>
                 {isGenerating
-                  ? 'Заполнение сетки...'
-                  : `⚡ Заполнить сетку ${selectedPattern} на весь месяц`}
+                  ? t.teamSchedule.genFillingBtn
+                  : `${t.teamSchedule.genFillGridPrefix} ${selectedPattern} ${t.teamSchedule.genFillGridSuffix}`}
               </span>
             </button>
           </div>
@@ -1264,7 +1316,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
           {/* Month Calendar Grid Title & Month Pager */}
           <div className="flex items-center justify-between bg-white dark:bg-neutral-900 p-3 rounded-2xl border border-gray-100 dark:border-neutral-800 shadow-sm">
             <span className="text-xs font-bold text-gray-900 dark:text-white">
-              🗓 Сетка на {MONTH_NAMES[gridMonth]} {gridYear}
+              {t.teamSchedule.gridMonthHeadingPrefix} {t.dates.monthsNominative[gridMonth]} {gridYear}
             </span>
 
             <div className="flex items-center gap-1 bg-gray-100 dark:bg-neutral-800 rounded-lg p-0.5">
@@ -1274,11 +1326,12 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                   setMonthDate(new Date(gridYear, gridMonth - 1, 1));
                 }}
                 className="p-1 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white rounded"
+                title={t.teamSchedule.prevMonthTitle}
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
               <span className="text-xs font-semibold px-2 text-gray-800 dark:text-gray-200">
-                {MONTH_NAMES[gridMonth]}
+                {t.dates.monthsNominative[gridMonth]}
               </span>
               <button
                 onClick={() => {
@@ -1286,6 +1339,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                   setMonthDate(new Date(gridYear, gridMonth + 1, 1));
                 }}
                 className="p-1 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white rounded"
+                title={t.teamSchedule.nextMonthTitle}
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -1295,7 +1349,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
           {/* Full Month Calendar Matrix */}
           <div className="bg-white dark:bg-neutral-900 rounded-2xl p-3 border border-gray-100 dark:border-neutral-800 shadow-sm">
             <div className="grid grid-cols-7 gap-1 text-center mb-2">
-              {WEEKDAYS_HEADER.map((w, idx) => (
+              {t.dates.weekdaysMonFirst.map((w, idx) => (
                 <div
                   key={w}
                   className={`text-xs font-semibold ${
@@ -1310,7 +1364,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
             {/* Days Grid */}
             <div className="grid grid-cols-7 gap-1">
               {monthCells.map((cell, idx) => {
-                const isWorkingUser = cell.dayShifts.some((s) => s.user_id === currentUser?.id && !s.is_day_off);
+                const isWorkingUser = cell.dayShifts.some((s) => isUserOwnShift(s, currentUser) && !s.is_day_off);
                 const hasSwapSeeking = cell.dayShifts.some((s) => s.swap_status === 'seeking_swap');
                 const activeShifts = cell.dayShifts.filter((s) => !s.is_day_off);
 
@@ -1353,17 +1407,17 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                           className={`text-[9px] truncate px-1 py-0.5 rounded font-medium leading-none ${
                             s.swap_status === 'seeking_swap'
                               ? 'bg-amber-500 text-black font-extrabold'
-                              : s.user_id === currentUser?.id
+                              : isUserOwnShift(s, currentUser)
                               ? isWorkingUser ? 'bg-white/25 text-white font-bold' : 'bg-blue-200 text-blue-900'
                               : 'bg-gray-200 dark:bg-neutral-700 text-gray-700 dark:text-gray-300'
                           }`}
                         >
-                          {s.user_name?.split(' ')[0] || 'Смена'}
+                          {s.user_name?.split(' ')[0] || t.teamSchedule.shiftFallback}
                         </div>
                       ))}
                       {activeShifts.length > 2 && (
                         <div className="text-[8px] text-gray-400 text-center leading-none">
-                          +{activeShifts.length - 2} ещё
+                          {t.teamSchedule.morePrefix}{activeShifts.length - 2} {t.teamSchedule.moreSuffix}
                         </div>
                       )}
                     </div>
@@ -1386,7 +1440,8 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
             <div className="flex items-center justify-between pb-2 border-b border-neutral-800">
               <div>
                 <h3 className="text-base font-extrabold font-sans">
-                  Смены на {new Date(selectedMonthDate).getDate()} {MONTH_NAMES[new Date(selectedMonthDate).getMonth()]}
+                  {t.teamSchedule.dayModalTitle} {new Date(selectedMonthDate).getDate()}{' '}
+                  {t.dates.monthsGenitive[new Date(selectedMonthDate).getMonth()]}
                 </h3>
                 <span className="text-[11px] text-neutral-400 font-mono">
                   {selectedMonthDate}
@@ -1421,8 +1476,10 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                     >
                       <div className="flex items-center justify-between text-xs mb-1">
                         <div className="font-bold flex items-center gap-1.5">
-                          <span>👤 {shift.user_name || 'Сотрудник'}</span>
-                          <span className="text-neutral-400 font-normal">({shift.role_title || 'Смена'})</span>
+                          <span>👤 {shift.user_name || t.common.employee}</span>
+                          <span className="text-neutral-400 font-normal">
+                            ({shift.role_title || t.teamSchedule.shiftFallback})
+                          </span>
                         </div>
                         <span className="font-mono font-semibold text-blue-400">
                           {shift.start_time} – {shift.end_time}
@@ -1430,9 +1487,10 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                       </div>
 
                       <div className="flex items-center justify-between text-[11px] text-neutral-300">
-                        <span>Планируемый доход:</span>
+                        <span>{t.teamSchedule.plannedIncomeDrawerLabel}</span>
                         <b className="font-mono text-blue-300">
-                          ~ {getShiftEarned(shift).toLocaleString('ru-RU')} ₽
+                          ~ {getShiftEarned(shift).toLocaleString(locale)}{' '}
+                          {getCurrencySymbol(shift.currency || teamMembers.find((m) => m.id === shift.user_id)?.currency || currentUser?.currency)}
                         </b>
                       </div>
 
@@ -1440,7 +1498,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                         <div className="mt-2.5 pt-2 border-t border-amber-800/60">
                           <div className="text-xs text-amber-300 font-bold flex items-center gap-1 mb-1.5">
                             <AlertTriangle className="w-3.5 h-3.5" />
-                            <span>⚠️ На бирже подмен</span>
+                            <span>{t.teamSchedule.onSwapBoardTitle}</span>
                           </div>
                           {isOwn ? (
                             <button
@@ -1449,7 +1507,11 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                               onClick={() => handleCancelSwapWithFeedback(shift.id)}
                               className="w-full py-2 bg-neutral-800 text-amber-300 font-bold text-xs rounded-xl hover:bg-neutral-700 flex items-center justify-center gap-1.5 transition"
                             >
-                              <span>{isSwapping === shift.id ? 'Отзываем...' : '❌ Отозвать смену с биржи'}</span>
+                              <span>
+                                {isSwapping === shift.id
+                                  ? t.teamSchedule.withdrawingSwapBtn
+                                  : t.teamSchedule.withdrawSwapBtn}
+                              </span>
                             </button>
                           ) : (
                             <button
@@ -1459,7 +1521,11 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                               className="w-full py-2 bg-amber-500 text-black font-extrabold text-xs rounded-xl hover:bg-amber-400 flex items-center justify-center gap-1.5 transition shadow"
                             >
                               <Handshake className="w-4 h-4" />
-                              <span>{isSwapping === shift.id ? 'Забираем...' : '🤝 Забрать смену себе'}</span>
+                              <span>
+                                {isSwapping === shift.id
+                                  ? t.teamSchedule.takingSwapBtn
+                                  : t.teamSchedule.takeSwapBtn}
+                              </span>
                             </button>
                           )}
                         </div>
@@ -1473,7 +1539,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                             }}
                             className="text-[11px] font-semibold text-blue-400 hover:underline"
                           >
-                            Изменить время / редактировать
+                            {t.teamSchedule.editTimeLink}
                           </button>
 
                           {isOwn && (
@@ -1484,7 +1550,11 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                               className="text-[11px] font-bold text-amber-400 hover:underline flex items-center gap-1 cursor-pointer"
                             >
                               <Repeat className="w-3.5 h-3.5" />
-                              <span>{isSwapping === shift.id ? 'Отправка...' : 'Отдать на биржу'}</span>
+                              <span>
+                                {isSwapping === shift.id
+                                  ? t.teamSchedule.sendingSwapBtn
+                                  : t.teamSchedule.putOnSwapShortBtn}
+                              </span>
                             </button>
                           )}
                         </div>
@@ -1495,7 +1565,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
               </div>
             ) : (
               <div className="py-4 text-center text-xs text-neutral-400">
-                Нет запланированных смен на этот день
+                {t.teamSchedule.dayModalEmpty}
               </div>
             )}
 
@@ -1509,7 +1579,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
               className="w-full py-3 bg-blue-600 hover:bg-blue-500 text-white font-extrabold text-xs rounded-xl flex items-center justify-center gap-1.5 shadow"
             >
               <Plus className="w-4 h-4" />
-              <span>➕ Назначить смену на этот день</span>
+              <span>{t.teamSchedule.dayModalAddBtn}</span>
             </button>
           </div>
         </div>
@@ -1524,18 +1594,26 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                 <Trash2 className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-white">Сбросить сетку за месяц?</h3>
+                <h3 className="text-sm font-bold text-white">{t.teamSchedule.resetConfirmTitle}</h3>
                 <p className="text-xs text-neutral-400 mt-0.5">
-                  {MONTH_NAMES[monthDate.getMonth()]} {monthDate.getFullYear()}
+                  {t.dates.monthsNominative[monthDate.getMonth()]} {monthDate.getFullYear()}
                 </p>
               </div>
             </div>
 
             <p className="text-xs text-neutral-300 leading-relaxed">
-              Вы уверены, что хотите удалить все запланированные смены за <strong className="text-white">{MONTH_NAMES[monthDate.getMonth()]} {monthDate.getFullYear()}</strong> для сотрудника <strong className="text-white">{(teamMembers.find((m) => m.id === patternUserId) || currentUser)?.name || 'Сотрудник'}</strong>?
+              {t.teamSchedule.resetConfirmQuestionStart}{' '}
+              <strong className="text-white">
+                {t.dates.monthsNominative[monthDate.getMonth()]} {monthDate.getFullYear()}
+              </strong>{' '}
+              {t.teamSchedule.resetConfirmQuestionMid}{' '}
+              <strong className="text-white">
+                {(teamMembers.find((m) => m.id === patternUserId) || currentUser)?.name || t.common.employee}
+              </strong>
+              ?
             </p>
             <p className="text-[11px] text-rose-400 bg-rose-950/30 border border-rose-800/40 rounded-lg p-2">
-              ⚠️ Смены выбранного сотрудника за этот месяц будут полностью удалены из базы данных Supabase.
+              {t.teamSchedule.resetConfirmWarning}
             </p>
 
             <div className="flex gap-2 pt-1">
@@ -1544,7 +1622,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                 onClick={() => setShowResetConfirmModal(false)}
                 className="flex-1 py-2.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded-xl text-xs font-bold transition cursor-pointer"
               >
-                Отмена
+                {t.common.cancel}
               </button>
               <button
                 type="button"
@@ -1553,7 +1631,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                 className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-500 active:scale-98 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 shadow cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>{isResetting ? 'Очистка...' : 'Да, сбросить'}</span>
+                <span>{isResetting ? t.teamSchedule.resetCleaningBtn : t.teamSchedule.resetConfirmYesBtn}</span>
               </button>
             </div>
           </div>

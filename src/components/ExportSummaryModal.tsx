@@ -1,12 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { X, Copy, Check, Share2, FileText, Send, Download } from 'lucide-react';
+import { X, Copy, Check, FileText, Send } from 'lucide-react';
 import { triggerHaptic } from '../lib/telegram';
+import { CurrencyCode } from '../types';
+import { getCurrencySymbol } from '../lib/currency';
+import { useLanguage } from '../contexts/LanguageContext';
 
 interface ExportSummaryModalProps {
   isOpen: boolean;
   onClose: () => void;
   month: string; // YYYY-MM
   tgId: string;
+  currency?: CurrencyCode;
 }
 
 export const ExportSummaryModal: React.FC<ExportSummaryModalProps> = ({
@@ -14,7 +18,9 @@ export const ExportSummaryModal: React.FC<ExportSummaryModalProps> = ({
   onClose,
   month,
   tgId,
+  currency,
 }) => {
+  const { lang, locale, t } = useLanguage();
   const [reportText, setReportText] = useState('');
   const [stats, setStats] = useState<any>(null);
   const [copied, setCopied] = useState(false);
@@ -26,7 +32,7 @@ export const ExportSummaryModal: React.FC<ExportSummaryModalProps> = ({
     async function fetchReport() {
       setIsLoading(true);
       try {
-        const res = await fetch(`/api/report/summary?month=${month}`, {
+        const res = await fetch(`/api/report/summary?month=${month}&lang=${lang}`, {
           headers: { 'x-telegram-user-id': tgId },
         });
         const data = await res.json();
@@ -36,6 +42,7 @@ export const ExportSummaryModal: React.FC<ExportSummaryModalProps> = ({
         }
       } catch (e) {
         console.error(e);
+        if (isMounted) setReportText(t.exportModal.errorLoading);
       } finally {
         if (isMounted) setIsLoading(false);
       }
@@ -44,7 +51,7 @@ export const ExportSummaryModal: React.FC<ExportSummaryModalProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [month, tgId]);
+  }, [isOpen, month, tgId, lang, t.exportModal.errorLoading]);
 
   const handleCopy = () => {
     triggerHaptic('medium');
@@ -81,27 +88,27 @@ export const ExportSummaryModal: React.FC<ExportSummaryModalProps> = ({
           </div>
           <div>
             <h3 className="text-lg font-bold font-sans">
-              Табель за месяц для сверки
+              {t.exportModal.title}
             </h3>
             <p className="text-xs text-gray-400">
-              Готовая аккуратная сводка для руководителя или проверки расчета
+              {t.exportModal.subtitle}
             </p>
           </div>
         </div>
 
         {/* Text preview box */}
         <div className="flex-1 my-2 overflow-y-auto rounded-2xl bg-gray-50 dark:bg-neutral-950 border border-gray-200 dark:border-neutral-800 p-3.5 font-mono text-[11px] leading-relaxed select-all whitespace-pre-wrap text-gray-800 dark:text-gray-300">
-          {isLoading ? 'Генерация сводки...' : reportText}
+          {isLoading ? t.exportModal.generating : reportText}
         </div>
 
         {/* Quick statistics footer */}
         {stats && (
           <div className="py-2.5 px-3 mb-3 bg-blue-50 dark:bg-blue-950/40 rounded-xl border border-blue-100 dark:border-blue-900/40 flex items-center justify-between text-xs">
             <div className="text-blue-800 dark:text-blue-300">
-              Смен: <b>{stats.shiftsCount}</b> | Часов: <b>{stats.totalHours} ч</b>
+              {t.exportModal.shiftsCountLabel} <b>{stats.shiftsCount}</b> | {t.exportModal.hoursCountLabel} <b>{stats.totalHours} {t.common.hoursShort}</b>
             </div>
             <div className="font-extrabold text-blue-900 dark:text-blue-200 text-sm">
-              Итого: {stats.grandTotal?.toLocaleString('ru-RU')} ₽
+              {t.exportModal.totalPayLabel} {stats.grandTotal?.toLocaleString(locale)} {getCurrencySymbol(stats.currency || currency)}
             </div>
           </div>
         )}
@@ -117,7 +124,7 @@ export const ExportSummaryModal: React.FC<ExportSummaryModalProps> = ({
             }`}
           >
             {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-            <span>{copied ? 'Скопировано!' : 'Скопировать'}</span>
+            <span>{copied ? t.exportModal.copiedBtn : t.exportModal.copyBtn}</span>
           </button>
 
           <button
@@ -125,7 +132,7 @@ export const ExportSummaryModal: React.FC<ExportSummaryModalProps> = ({
             className="py-3 px-3 rounded-2xl bg-[#1E88E5] hover:bg-blue-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-md shadow-blue-500/20 transition cursor-pointer"
           >
             <Send className="w-4 h-4" />
-            <span>В Telegram / Чат</span>
+            <span>{t.exportModal.shareTelegramBtn}</span>
           </button>
         </div>
       </div>

@@ -3,6 +3,8 @@ import { X, PlusCircle, LogIn, Building2, CheckCircle2, Copy, ArrowRight } from 
 import { LinkedPointAccount, User } from '../types';
 import { triggerHaptic } from '../lib/telegram';
 import { addPointForCurrentUserInSupabase } from '../services/supabaseService';
+import { getCurrencySymbol } from '../lib/currency';
+import { useLanguage } from '../contexts/LanguageContext';
 import confetti from 'canvas-confetti';
 
 interface AddPointModalProps {
@@ -20,6 +22,7 @@ export const AddPointModal: React.FC<AddPointModalProps> = ({
   onClose,
   onPointAdded,
 }) => {
+  const { t } = useLanguage();
   const [mode, setMode] = useState<'join' | 'create'>('join');
 
   // Join existing point
@@ -60,7 +63,7 @@ export const AddPointModal: React.FC<AddPointModalProps> = ({
         name: mode === 'create' ? createName.trim() : undefined,
         pin_code: mode === 'join' ? joinPin.trim() : createPin.trim(),
         user_name: userName.trim() || currentUser.name,
-        role_title: roleTitle.trim() || currentUser.role_title || 'Сотрудник',
+        role_title: roleTitle.trim() || currentUser.role_title || t.common.employee,
         hourly_rate: Number(hourlyRate) || currentUser.hourly_rate || 350,
       });
 
@@ -81,7 +84,7 @@ export const AddPointModal: React.FC<AddPointModalProps> = ({
         onClose();
       }
     } catch (err: any) {
-      setError(err.message || 'Не удалось добавить точку');
+      setError(err.message || t.addPointModal.errorConnectingPoint);
       triggerHaptic('error');
     } finally {
       setIsSubmitting(false);
@@ -103,10 +106,10 @@ export const AddPointModal: React.FC<AddPointModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-extrabold font-sans leading-tight">
-                Добавить точку к профилю
+                {t.addPointModal.title}
               </h3>
               <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                Сейчас подключено: {Math.max(1, linkedAccounts.length)}
+                {t.addPointModal.subtitle} {Math.max(1, linkedAccounts.length)}
               </p>
             </div>
           </div>
@@ -125,19 +128,19 @@ export const AddPointModal: React.FC<AddPointModalProps> = ({
             <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-center">
               <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-2" />
               <h4 className="text-base font-extrabold text-emerald-900 dark:text-emerald-200">
-                Точка добавлена к профилю!
+                {t.addPointModal.addedTitle}
               </h4>
               <p className="text-xs text-emerald-700 dark:text-emerald-300 mt-0.5">
                 {createdResult.addedAccount.workplace.name}
               </p>
 
               <div className="my-3 p-3 bg-white dark:bg-neutral-900 rounded-xl border border-emerald-300 dark:border-emerald-700 flex flex-col items-center">
-                <span className="text-[10px] text-gray-400 uppercase font-semibold">Код новой точки:</span>
+                <span className="text-[10px] text-gray-400 uppercase font-semibold">{t.addPointModal.newPointCodeLabel}</span>
                 <span className="text-2xl font-mono font-extrabold text-teal-600 dark:text-teal-400 tracking-wider">
                   {createdResult.addedAccount.workplace.code}
                 </span>
                 <span className="text-xs text-gray-500 mt-1">
-                  Пин-код для коллег: <b className="font-mono text-gray-700 dark:text-gray-300">{createdResult.pin}</b>
+                  {t.addPointModal.pinForColleaguesLabel} <b className="font-mono text-gray-700 dark:text-gray-300">{createdResult.pin}</b>
                 </span>
               </div>
 
@@ -145,7 +148,7 @@ export const AddPointModal: React.FC<AddPointModalProps> = ({
                 type="button"
                 onClick={() => {
                   navigator.clipboard.writeText(
-                    `Точка: ${createdResult.addedAccount.workplace.name}\nКод: ${createdResult.addedAccount.workplace.code}\nПин: ${createdResult.pin}`
+                    `${t.auth.shareInviteCopyTemplatePoint} ${createdResult.addedAccount.workplace.name}\n${t.header.codePrefix} ${createdResult.addedAccount.workplace.code}\n${t.superadmin.pointPinPrefix} ${createdResult.pin}`
                   );
                   setCopiedCode(true);
                   triggerHaptic('light');
@@ -154,7 +157,7 @@ export const AddPointModal: React.FC<AddPointModalProps> = ({
                 className="w-full py-2.5 px-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
               >
                 <Copy className="w-4 h-4" />
-                <span>{copiedCode ? 'Скопировано!' : 'Скопировать код и пин'}</span>
+                <span>{copiedCode ? t.common.copied : t.addPointModal.copyCodePinShort}</span>
               </button>
             </div>
 
@@ -166,7 +169,7 @@ export const AddPointModal: React.FC<AddPointModalProps> = ({
               }}
               className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm shadow-lg shadow-emerald-500/25 flex items-center justify-center gap-1.5 transition cursor-pointer"
             >
-              <span>Готово, перейти к сменам</span>
+              <span>{t.addPointModal.doneGoToShiftsBtn}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>
@@ -188,7 +191,7 @@ export const AddPointModal: React.FC<AddPointModalProps> = ({
                 }`}
               >
                 <LogIn className="w-3.5 h-3.5" />
-                <span>По коду точки</span>
+                <span>{t.addPointModal.tabJoin}</span>
               </button>
               <button
                 type="button"
@@ -204,7 +207,7 @@ export const AddPointModal: React.FC<AddPointModalProps> = ({
                 }`}
               >
                 <PlusCircle className="w-3.5 h-3.5" />
-                <span>Создать новую</span>
+                <span>{t.addPointModal.tabCreate}</span>
               </button>
             </div>
 
@@ -219,12 +222,12 @@ export const AddPointModal: React.FC<AddPointModalProps> = ({
                 <>
                   <div>
                     <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                      Код точки:
+                      {t.addPointModal.pointCodeLabel}
                     </label>
                     <input
                       type="text"
                       required
-                      placeholder="например: CHO-319"
+                      placeholder={t.addPointModal.pointCodePlaceholder}
                       value={joinCode}
                       onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
                       className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm font-mono font-bold tracking-wider uppercase focus:ring-2 focus:ring-teal-500 outline-none"
@@ -232,7 +235,7 @@ export const AddPointModal: React.FC<AddPointModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                      Пин-код точки (4 цифры):
+                      {t.addPointModal.pointPinLabel}
                     </label>
                     <input
                       type="password"
@@ -249,12 +252,12 @@ export const AddPointModal: React.FC<AddPointModalProps> = ({
                 <>
                   <div>
                     <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                      Название новой точки:
+                      {t.addPointModal.newPointNameLabel}
                     </label>
                     <input
                       type="text"
                       required
-                      placeholder="например: Кофейня Восход"
+                      placeholder={t.addPointModal.newPointNamePlaceholder}
                       value={createName}
                       onChange={(e) => setCreateName(e.target.value)}
                       className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm focus:ring-2 focus:ring-orange-500 outline-none"
@@ -262,7 +265,7 @@ export const AddPointModal: React.FC<AddPointModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                      Пин-код новой точки (4 цифры для коллег):
+                      {t.addPointModal.newPinLabel}
                     </label>
                     <input
                       type="password"
@@ -279,12 +282,12 @@ export const AddPointModal: React.FC<AddPointModalProps> = ({
 
               <div className="pt-1 border-t border-gray-100 dark:border-neutral-800 space-y-2.5">
                 <div className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">
-                  Параметры для этой точки:
+                  {t.addPointModal.paramsSectionTitle}
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                    Имя в графике этой точки:
+                    {t.addPointModal.nameInPointScheduleLabel}
                   </label>
                   <input
                     type="text"
@@ -298,11 +301,11 @@ export const AddPointModal: React.FC<AddPointModalProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                      Должность:
+                      {t.addPointModal.roleOnPointLabel}
                     </label>
                     <input
                       type="text"
-                      placeholder="Бармен"
+                      placeholder={t.addPointModal.roleOnPointPlaceholder}
                       value={roleTitle}
                       onChange={(e) => setRoleTitle(e.target.value)}
                       className="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-xs font-semibold"
@@ -310,7 +313,7 @@ export const AddPointModal: React.FC<AddPointModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                      Ставка (₽/ч):
+                      {t.addPointModal.rateOnPointLabel} ({getCurrencySymbol(currentUser.currency)}{t.common.perHourShort}):
                     </label>
                     <input
                       type="number"
@@ -333,10 +336,10 @@ export const AddPointModal: React.FC<AddPointModalProps> = ({
                 }`}
               >
                 {isSubmitting
-                  ? 'Подключение...'
+                  ? t.addPointModal.addingBtn
                   : mode === 'join'
-                  ? 'Подключить точку к профилю'
-                  : 'Создать и добавить к профилю'}
+                  ? t.addPointModal.joinBtn
+                  : t.addPointModal.createBtn}
               </button>
             </form>
           </>

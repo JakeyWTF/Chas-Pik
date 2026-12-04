@@ -3,6 +3,8 @@ import { X, Plus, Minus, CheckCircle2, Trash2, Calendar, User as UserIcon, Spark
 import { PlannedShift, User, ScheduleMode, RateType } from '../types';
 import { triggerHaptic } from '../lib/telegram';
 import { normalizeRateType } from '../services/supabaseService';
+import { getCurrencySymbol } from '../lib/currency';
+import { useLanguage } from '../contexts/LanguageContext';
 
 interface PlannedShiftModalProps {
   isOpen: boolean;
@@ -30,11 +32,6 @@ interface PlannedShiftModalProps {
   onDelete?: (shiftId: string) => Promise<void>;
 }
 
-const MONTH_NAMES_GENITIVE = [
-  'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
-  'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'
-];
-
 export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
   isOpen,
   dateStr,
@@ -46,9 +43,15 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
   onSave,
   onDelete,
 }) => {
-  const [selectedUserId, setSelectedUserId] = useState<string>(() => {
-    return existingPlannedShift?.user_id || initialUserId || currentUser?.id || (teamMembers[0]?.id ?? '');
-  });
+  const { locale, t } = useLanguage();
+  const resolveDefaultUserId = () => {
+    if (existingPlannedShift?.user_id) return existingPlannedShift.user_id;
+    if (initialUserId && teamMembers.some((m) => m.id === initialUserId)) return initialUserId;
+    if (currentUser?.id && teamMembers.some((m) => m.id === currentUser.id)) return currentUser.id;
+    return teamMembers[0]?.id || currentUser?.id || '';
+  };
+
+  const [selectedUserId, setSelectedUserId] = useState<string>(resolveDefaultUserId);
   const [isDayOff, setIsDayOff] = useState<boolean>(
     existingPlannedShift?.is_day_off === 1
   );
@@ -62,6 +65,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
     existingPlannedShift?.comment || ''
   );
   const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   // Rate parameters state
   const [rateType, setRateType] = useState<RateType>('hourly');
@@ -147,6 +151,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
   // Sync state whenever modal opens or shift/date/user changes
   useEffect(() => {
     if (!isOpen) return;
+    setSaveError('');
 
     if (existingPlannedShift) {
       setSelectedUserId(existingPlannedShift.user_id);
@@ -164,7 +169,12 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
       setSharedSalesPercent(rates.resolvedSharedPercent);
       setIsRateOverridden(false);
     } else {
-      const targetId = initialUserId || currentUser?.id || (teamMembers[0]?.id ?? '');
+      const targetId =
+        (initialUserId && teamMembers.some((m) => m.id === initialUserId) ? initialUserId : '') ||
+        (currentUser?.id && teamMembers.some((m) => m.id === currentUser.id) ? currentUser.id : '') ||
+        teamMembers[0]?.id ||
+        currentUser?.id ||
+        '';
       setSelectedUserId(targetId);
       setIsDayOff(false);
       setStartTime('12:00');
@@ -212,11 +222,12 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
 
   const isSelectedCurrentUser = !selectedUserId || selectedUserId === currentUser?.id;
   const targetUser = findUserObj(selectedUserId);
-  const targetUserName = isSelectedCurrentUser ? 'Вы' : (targetUser?.name || 'Сотрудник');
+  const targetUserName = isSelectedCurrentUser ? t.common.you : (targetUser?.name || t.common.employee);
+  const currencySymbol = getCurrencySymbol(targetUser?.currency || existingPlannedShift?.currency || currentUser?.currency);
 
   const [pY, pM, pD] = dateStr.split('-').map(Number);
   const dayNumber = pD || 1;
-  const monthName = MONTH_NAMES_GENITIVE[(pM || 1) - 1] || '';
+  const monthName = t.dates.monthsGenitive[(pM || 1) - 1] || '';
 
   const calculateDuration = (start: string, end: string): number => {
     const [sH, sM] = start.split(':').map(Number);
@@ -264,31 +275,10 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
   };
 
   const handleSave = async () => {
+    setSaveError('');
     try {
       setIsSaving(true);
       triggerHaptic('medium');
-
-      // If user adjusted rate here for themselves, also sync with profile rate settings
-      if (isSelectedCurrentUser && currentUser && hourlyRate !== currentUser.hourly_rate) {
-        try {
-          await fetch('/api/user/rate-settings', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-telegram-user-id': currentUser.tg_id,
-            },
-            body: JSON.stringify({
-              hourly_rate: hourlyRate,
-              shift_flat_rate: shiftFlatRate,
-              default_rate_type: rateType,
-              sales_percent: salesPercent,
-              shared_sales_percent: sharedSalesPercent,
-            }),
-          });
-        } catch (e) {
-          console.warn('Sync rate settings note:', e);
-        }
-      }
 
       await onSave({
         date: dateStr,
@@ -305,8 +295,10 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
         planned_earned: estimatedEarned,
       });
       onClose();
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      triggerHaptic('error');
+      setSaveError(err?.message || t.plannedShiftModal.errorSaving);
     } finally {
       setIsSaving(false);
     }
@@ -325,10 +317,10 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <h3 className="text-lg font-extrabold text-white font-sans">
-                {existingPlannedShift ? 'Редактировать смену в плане' : 'Добавить смену в план'}
+                {existingPlannedShift ? t.plannedShiftModal.editPlanTitle : t.plannedShiftModal.addPlanTitle}
               </h3>
               <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-blue-500/20 text-blue-400 border border-blue-500/40">
-                ПЛАН
+                {t.calendar.planBadge}
               </span>
             </div>
             <div className="text-xs font-semibold text-blue-400 mt-0.5">
@@ -350,7 +342,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
         {/* Employee Selection */}
         <div className="mt-4">
           <label className="text-xs font-semibold text-neutral-400 block mb-1.5">
-            Сотрудник:
+            {t.plannedShiftModal.employeeLabel}
           </label>
           <div className="relative">
             <select
@@ -363,7 +355,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
             >
               {teamMembers.map((m) => (
                 <option key={m.id} value={m.id}>
-                  {m.name} ({m.role_title || 'Сотрудник'}) {m.id === currentUser?.id ? '— (Вы)' : ''}
+                  {m.name} ({m.role_title || t.common.employee}) {m.id === currentUser?.id ? `— (${t.common.you})` : ''}
                 </option>
               ))}
             </select>
@@ -383,7 +375,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
               !isDayOff ? 'bg-blue-600 text-white shadow' : 'text-neutral-400 hover:text-white'
             }`}
           >
-            📋 Рабочая смена
+            {t.plannedShiftModal.statusWorkShift}
           </button>
           <button
             type="button"
@@ -395,7 +387,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
               isDayOff ? 'bg-neutral-700 text-white shadow' : 'text-neutral-400 hover:text-white'
             }`}
           >
-            🏖 Выходной
+            {t.plannedShiftModal.statusDayOff}
           </button>
         </div>
 
@@ -405,7 +397,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
             <div className="grid grid-cols-2 gap-3">
               <div className="bg-neutral-800/80 p-3 rounded-2xl border border-neutral-700/60">
                 <span className="text-xs text-neutral-400 font-semibold block mb-2 text-center">
-                  Начало
+                  {t.plannedShiftModal.startLabel}
                 </span>
                 <div className="flex items-center justify-between">
                   <button
@@ -436,7 +428,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
 
               <div className="bg-neutral-800/80 p-3 rounded-2xl border border-neutral-700/60">
                 <span className="text-xs text-neutral-400 font-semibold block mb-2 text-center">
-                  Конец
+                  {t.plannedShiftModal.endLabel}
                 </span>
                 <div className="flex items-center justify-between">
                   <button
@@ -468,9 +460,12 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
 
             {/* Duration and Night shift note */}
             <div className="text-center text-xs text-neutral-400">
-              Длительность: <span className="font-bold text-white">{hoursWorked} ч</span>
+              {t.plannedShiftModal.durationLabel}{' '}
+              <span className="font-bold text-white">
+                {hoursWorked} {t.common.hoursShort}
+              </span>
               {startTime >= '18:00' || endTime <= '06:00' ? (
-                <span className="text-amber-400 ml-1.5 font-semibold">🌙 ночная смена</span>
+                <span className="text-amber-400 ml-1.5 font-semibold">{t.plannedShiftModal.nightBadge}</span>
               ) : null}
             </div>
 
@@ -479,10 +474,10 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
               <div className="flex items-center justify-between text-xs">
                 <span className="text-blue-300 font-semibold flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-blue-400" />
-                  <span>Расчетный доход по плану:</span>
+                  <span>{t.plannedShiftModal.estimatedIncomeLabel}</span>
                 </span>
                 <span className="text-base font-extrabold text-blue-400 font-mono">
-                  ~ {estimatedEarned.toLocaleString('ru-RU')} ₽
+                  ~ {estimatedEarned.toLocaleString(locale)} {currencySymbol}
                 </span>
               </div>
 
@@ -492,10 +487,11 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
                   <span className={`w-2 h-2 rounded-full ${isRateOverridden ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'}`} />
                   <span className="truncate">
                     {isRateOverridden ? (
-                      <span className="text-amber-300 font-semibold">⚡ Ставка изменена для этой смены</span>
+                      <span className="text-amber-300 font-semibold">{t.plannedShiftModal.rateOverriddenBadge}</span>
                     ) : (
                       <span>
-                        🟢 Ставка из профиля: <b className="text-white font-semibold">{targetUserName}</b>
+                        {t.plannedShiftModal.rateFromProfilePrefix}{' '}
+                        <b className="text-white font-semibold">{targetUserName}</b>
                       </span>
                     )}
                   </span>
@@ -505,9 +501,9 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
                     type="button"
                     onClick={handleResetToProfile}
                     className="text-[10px] text-blue-300 hover:text-white underline font-semibold flex-shrink-0 cursor-pointer"
-                    title="Восстановить настройки ставки из профиля сотрудника"
+                    title={t.plannedShiftModal.resetToProfileTitle}
                   >
-                    Сбросить к профилю
+                    {t.plannedShiftModal.resetToProfileBtn}
                   </button>
                 )}
               </div>
@@ -528,7 +524,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
                   }`}
                 >
                   <Clock className="w-3 h-3" />
-                  <span>Почасовая</span>
+                  <span>{t.rates.hourlyLabel}</span>
                 </button>
 
                 <button
@@ -545,7 +541,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
                   }`}
                 >
                   <DollarSign className="w-3 h-3" />
-                  <span>Оклад за выход</span>
+                  <span>{t.rates.fixedShiftLabel}</span>
                 </button>
 
                 <button
@@ -562,7 +558,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
                   }`}
                 >
                   <Zap className="w-3 h-3" />
-                  <span>Комбинированная</span>
+                  <span>{t.rateSettings.combinedTitle}</span>
                 </button>
 
                 <button
@@ -579,7 +575,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
                   }`}
                 >
                   <Percent className="w-3 h-3" />
-                  <span>% от продаж</span>
+                  <span>{t.rates.percentLabel}</span>
                 </button>
               </div>
 
@@ -587,20 +583,25 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
               <div className="bg-neutral-900/60 p-2.5 rounded-xl border border-blue-900/40 text-xs">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-bold text-white font-mono">
-                    {rateType === 'hourly' && `${hoursWorked}ч × ${hourlyRate} ₽/ч`}
-                    {rateType === 'fixed_shift' && `Фиксированный оклад за смену: ${shiftFlatRate.toLocaleString('ru-RU')} ₽`}
+                    {rateType === 'hourly' &&
+                      `${hoursWorked}${t.common.hoursShort} × ${hourlyRate} ${currencySymbol}${t.common.perHourShort}`}
+                    {rateType === 'fixed_shift' &&
+                      `${t.rates.fixedBaseLabel}: ${shiftFlatRate.toLocaleString(locale)} ${currencySymbol}`}
                     {rateType === 'combined' && (
                       <span>
-                        {hoursWorked}ч × {hourlyRate} ₽/ч + оклад {shiftFlatRate.toLocaleString('ru-RU')} ₽
-                        {salesPercent > 0 ? ` + личный ${salesPercent}%` : ''}
-                        {sharedSalesPercent > 0 ? ` + от точки ${sharedSalesPercent}%` : ''}
+                        {hoursWorked}
+                        {t.common.hoursShort} × {hourlyRate} {currencySymbol}
+                        {t.common.perHourShort} + {t.rates.flatShort} {shiftFlatRate.toLocaleString(locale)} {currencySymbol}
+                        {salesPercent > 0 ? ` + ${t.rates.fromSalesWord} ${salesPercent}%` : ''}
+                        {sharedSalesPercent > 0 ? ` + ${t.rates.fromSharedWord} ${sharedSalesPercent}%` : ''}
                       </span>
                     )}
-                    {rateType === 'percent' && `Личный ${salesPercent}% + От точки ${sharedSalesPercent}%`}
+                    {rateType === 'percent' &&
+                      `${t.rates.personalShort} ${salesPercent}% + ${t.rates.sharedShort} ${sharedSalesPercent}%`}
                   </span>
                   {!isRateOverridden && (
                     <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-semibold">
-                      по умолчанию из профиля
+                      {t.plannedShiftModal.defaultFromProfileBadge}
                     </span>
                   )}
                 </div>
@@ -608,31 +609,33 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
                 {/* Additional descriptive note for fixed shift and combined */}
                 {rateType === 'fixed_shift' && (
                   <div className="text-[11px] text-neutral-400 mt-1">
-                    Оклад фиксирован и не зависит от отработанных часов (длительность {hoursWorked} ч).
+                    {t.plannedShiftModal.fixedShiftNoteBefore} {hoursWorked} {t.common.hoursShort}).
                   </div>
                 )}
                 {rateType === 'combined' && (
                   <div className="text-[11px] text-neutral-400 mt-1">
-                    Суммируется оплата за {hoursWorked} ч ({hoursWorked * hourlyRate} ₽), оклад ({shiftFlatRate} ₽)
-                    {salesPercent > 0 || sharedSalesPercent > 0 ? ' и проценты от кассы.' : '.'}
+                    {t.plannedShiftModal.combinedNoteSum} {hoursWorked} {t.common.hoursShort} (
+                    {(hoursWorked * hourlyRate).toLocaleString(locale)} {currencySymbol}),{' '}
+                    {t.plannedShiftModal.combinedNoteFlat} ({shiftFlatRate.toLocaleString(locale)} {currencySymbol})
+                    {salesPercent > 0 || sharedSalesPercent > 0 ? ` ${t.plannedShiftModal.combinedNotePercents}` : '.'}
                   </div>
                 )}
                 {rateType === 'percent' && (
                   <div className="text-[11px] text-neutral-400 mt-1">
-                    Доход рассчитывается из личного процента ({salesPercent}%) и процента от общей кассы точки ({sharedSalesPercent}%).
+                    {t.plannedShiftModal.percentNotePrefix} ({salesPercent}%) {t.plannedShiftModal.percentNoteMid} ({sharedSalesPercent}%).
                   </div>
                 )}
               </div>
 
               {/* Editable Rate Inputs */}
               <div className="flex items-center justify-between text-[11px] text-blue-300/80 pt-1.5 border-t border-blue-800/30 flex-wrap gap-2">
-                <span className="text-neutral-400 text-xs font-medium">Параметры ставки:</span>
+                <span className="text-neutral-400 text-xs font-medium">{t.plannedShiftModal.rateParamsLabel}</span>
 
                 <div className="flex items-center gap-2 flex-wrap">
                   {/* Hourly Rate Input (for hourly and combined) */}
                   {(rateType === 'hourly' || rateType === 'combined') && (
                     <div className="flex items-center gap-1">
-                      <span className="text-neutral-400 text-[10px]">Час:</span>
+                      <span className="text-neutral-400 text-[10px]">{t.plannedShiftModal.hourShortLabel}</span>
                       <input
                         type="number"
                         value={hourlyRate}
@@ -641,16 +644,19 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
                           setIsRateOverridden(true);
                         }}
                         className="w-16 bg-neutral-900 border border-blue-500/40 text-blue-300 font-mono text-center rounded-lg px-1 py-0.5 text-xs font-bold focus:outline-none focus:border-blue-400"
-                        title="Почасовая ставка"
+                        title={t.plannedShiftModal.hourlyInputLabel}
                       />
-                      <span className="text-[10px] text-neutral-400">₽/ч</span>
+                      <span className="text-[10px] text-neutral-400">
+                        {currencySymbol}
+                        {t.common.perHourShort}
+                      </span>
                     </div>
                   )}
 
                   {/* Shift Flat Rate Input (for fixed_shift and combined) */}
                   {(rateType === 'fixed_shift' || rateType === 'combined') && (
                     <div className="flex items-center gap-1">
-                      <span className="text-neutral-400 text-[10px]">Оклад:</span>
+                      <span className="text-neutral-400 text-[10px]">{t.plannedShiftModal.flatShortLabel}</span>
                       <input
                         type="number"
                         value={shiftFlatRate}
@@ -659,9 +665,9 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
                           setIsRateOverridden(true);
                         }}
                         className="w-20 bg-neutral-900 border border-blue-500/40 text-blue-300 font-mono text-center rounded-lg px-1 py-0.5 text-xs font-bold focus:outline-none focus:border-blue-400"
-                        title="Фиксированный оклад за смену (выход)"
+                        title={t.plannedShiftModal.flatInputLabel}
                       />
-                      <span className="text-[10px] text-neutral-400">₽</span>
+                      <span className="text-[10px] text-neutral-400">{currencySymbol}</span>
                     </div>
                   )}
 
@@ -669,7 +675,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
                   {(rateType === 'percent' || rateType === 'combined') && (
                     <>
                       <div className="flex items-center gap-1">
-                        <span className="text-neutral-400 text-[10px]">Личный %:</span>
+                        <span className="text-neutral-400 text-[10px]">{t.plannedShiftModal.personalPctShortLabel}</span>
                         <input
                           type="number"
                           step="0.5"
@@ -679,13 +685,13 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
                             setIsRateOverridden(true);
                           }}
                           className="w-12 bg-neutral-900 border border-blue-500/40 text-blue-300 font-mono text-center rounded-lg px-1 py-0.5 text-xs font-bold focus:outline-none focus:border-blue-400"
-                          title="Личный процент от продаж"
+                          title={t.plannedShiftModal.personalPercentInputLabel}
                         />
                         <span className="text-[10px] text-neutral-400">%</span>
                       </div>
 
                       <div className="flex items-center gap-1">
-                        <span className="text-neutral-400 text-[10px]">% точки:</span>
+                        <span className="text-neutral-400 text-[10px]">{t.plannedShiftModal.pointPctShortLabel}</span>
                         <input
                           type="number"
                           step="0.5"
@@ -695,7 +701,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
                             setIsRateOverridden(true);
                           }}
                           className="w-12 bg-neutral-900 border border-blue-500/40 text-blue-300 font-mono text-center rounded-lg px-1 py-0.5 text-xs font-bold focus:outline-none focus:border-blue-400"
-                          title="Процент от общих показателей / кассы точки"
+                          title={t.plannedShiftModal.sharedPercentInputLabel}
                         />
                         <span className="text-[10px] text-neutral-400">%</span>
                       </div>
@@ -705,16 +711,16 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
                   {/* Optional planned sales input for percent-based calculation */}
                   {(rateType === 'percent' || rateType === 'combined') && (
                     <div className="flex items-center gap-1">
-                      <span className="text-neutral-400 text-[10px]">План кассы:</span>
+                      <span className="text-neutral-400 text-[10px]">{t.plannedShiftModal.planSalesShortLabel}</span>
                       <input
                         type="number"
                         placeholder="0"
                         value={plannedSales || ''}
                         onChange={(e) => setPlannedSales(Math.max(0, Number(e.target.value)))}
                         className="w-18 bg-neutral-900 border border-blue-500/40 text-blue-300 font-mono text-center rounded-lg px-1 py-0.5 text-xs font-bold focus:outline-none focus:border-blue-400"
-                        title="Ориентировочная личная касса смены для расчета"
+                        title={t.plannedShiftModal.planSalesTitle}
                       />
-                      <span className="text-[10px] text-neutral-400">₽</span>
+                      <span className="text-[10px] text-neutral-400">{currencySymbol}</span>
                     </div>
                   )}
                 </div>
@@ -724,11 +730,11 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
             {/* Comment */}
             <div>
               <label className="text-xs text-neutral-400 font-semibold block mb-1">
-                Заметка или комментарий:
+                {t.plannedShiftModal.noteLabel}
               </label>
               <input
                 type="text"
-                placeholder="Например: Утренняя смена, подготовка зала"
+                placeholder={t.plannedShiftModal.notePlaceholder}
                 value={comment}
                 onChange={(e) => setComment(e.target.value)}
                 className="w-full bg-neutral-800 border border-neutral-700 text-white rounded-xl p-2.5 text-xs focus:outline-none focus:border-blue-500"
@@ -738,12 +744,18 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
         ) : (
           <div className="my-6 text-center p-4 bg-neutral-800/40 rounded-2xl border border-neutral-700/40">
             <div className="text-2xl mb-1">🏖</div>
-            <div className="text-xs font-bold text-neutral-200">Планируемый выходной</div>
+            <div className="text-xs font-bold text-neutral-200">{t.plannedShiftModal.plannedDayOffLabel}</div>
           </div>
         )}
 
         {/* Submit button */}
         <div className="mt-5 space-y-2">
+          {saveError && (
+            <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/50 text-rose-200 text-xs font-semibold whitespace-pre-line break-words">
+              {saveError}
+            </div>
+          )}
+
           <button
             type="button"
             onClick={handleSave}
@@ -751,20 +763,26 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
             className="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-500 active:scale-[0.99] text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-blue-500/25 transition cursor-pointer"
           >
             <CheckCircle2 className="w-5 h-5" />
-            <span>{isSaving ? 'Сохранение...' : '💾 Сохранить в График'}</span>
+            <span>{isSaving ? t.common.saving : t.plannedShiftModal.savePlanBtn}</span>
           </button>
 
           {existingPlannedShift && onDelete && (
             <button
               type="button"
               onClick={async () => {
-                triggerHaptic('warning');
-                await onDelete(existingPlannedShift.id);
-                onClose();
+                setSaveError('');
+                try {
+                  triggerHaptic('warning');
+                  await onDelete(existingPlannedShift.id);
+                  onClose();
+                } catch (err: any) {
+                  triggerHaptic('error');
+                  setSaveError(err?.message || t.plannedShiftModal.errorDeleting);
+                }
               }}
               className="w-full py-2 text-xs font-semibold text-rose-400 hover:text-rose-300 flex items-center justify-center gap-1.5 transition cursor-pointer"
             >
-              <Trash2 className="w-3.5 h-3.5" /> Удалить из плана
+              <Trash2 className="w-3.5 h-3.5" /> {t.plannedShiftModal.removeFromPlanBtn}
             </button>
           )}
         </div>

@@ -3,6 +3,7 @@ import { Settings, Store, Check, ChevronDown, PlusCircle, Copy } from 'lucide-re
 import { BrandLogo } from './BrandLogo';
 import { User, LinkedPointAccount } from '../types';
 import { triggerHaptic } from '../lib/telegram';
+import { useLanguage } from '../contexts/LanguageContext';
 
 interface HeaderProps {
   user: User | null;
@@ -23,6 +24,7 @@ export const Header: React.FC<HeaderProps> = ({
   onSwitchPoint,
   onAddPoint,
 }) => {
+  const { t } = useLanguage();
   const [copiedCode, setCopiedCode] = useState(false);
   const [pointsMenuOpen, setPointsMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -70,16 +72,16 @@ export const Header: React.FC<HeaderProps> = ({
       : [];
 
   return (
-    <header className="px-4 pt-3 pb-2.5 flex items-center justify-between border-b border-gray-100 dark:border-neutral-800 bg-white/90 dark:bg-neutral-900/90 backdrop-blur sticky top-0 z-30 transition-colors">
-      <div className="flex items-center gap-2 relative" ref={menuRef}>
-        <BrandLogo size="md" />
+    <header className="px-3 sm:px-4 pt-3 pb-2.5 flex items-center justify-between gap-1.5 border-b border-gray-100 dark:border-neutral-800 bg-white/90 dark:bg-neutral-900/90 backdrop-blur sticky top-0 z-30 transition-colors">
+      <div className="flex items-center gap-1.5 sm:gap-2 relative min-w-0" ref={menuRef}>
+        <BrandLogo size="sm" />
 
         {user?.workplace_code && (
           isSuperadmin ? (
             <button
               onClick={handleCopyCode}
-              className="flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-full bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800/60 hover:bg-teal-100 transition cursor-pointer active:scale-95"
-              title="Нажмите, чтобы скопировать код точки"
+              className="flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded-full bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800/60 hover:bg-teal-100 transition cursor-pointer active:scale-95 flex-shrink-0"
+              title={t.header.copyCodeTitle}
             >
               <Store className="w-3 h-3 text-teal-600 dark:text-teal-400" />
               <span className="font-mono">{user.workplace_code}</span>
@@ -93,8 +95,8 @@ export const Header: React.FC<HeaderProps> = ({
                   triggerHaptic('light');
                   setPointsMenuOpen((prev) => !prev);
                 }}
-                className="flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-full bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800/60 hover:bg-teal-100 dark:hover:bg-teal-900/50 transition cursor-pointer active:scale-95"
-                title="Переключить или подключить точку"
+                className="flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded-full bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800/60 hover:bg-teal-100 dark:hover:bg-teal-900/50 transition cursor-pointer active:scale-95 flex-shrink-0"
+                title={t.header.switchOrConnectPointTitle}
               >
                 <Store className="w-3 h-3 text-teal-600 dark:text-teal-400" />
                 <span className="font-mono">{user.workplace_code}</span>
@@ -110,7 +112,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <div className="absolute left-0 top-full mt-2 w-64 bg-white dark:bg-neutral-900 rounded-2xl shadow-2xl border border-gray-100 dark:border-neutral-800 p-2 z-50 animate-in fade-in zoom-in-95 duration-150">
                   <div className="px-2.5 py-1.5 flex items-center justify-between border-b border-gray-100 dark:border-neutral-800 mb-1.5">
                     <span className="text-[10px] font-extrabold uppercase tracking-wider text-gray-400">
-                      Мои точки ({effectiveAccounts.length})
+                      {t.header.myPoints} ({effectiveAccounts.length})
                     </span>
                     <button
                       type="button"
@@ -120,12 +122,12 @@ export const Header: React.FC<HeaderProps> = ({
                       {copiedCode ? (
                         <>
                           <Check className="w-3 h-3 text-emerald-500" />
-                          <span>Скопировано</span>
+                          <span>{t.common.copied}</span>
                         </>
                       ) : (
                         <>
                           <Copy className="w-3 h-3" />
-                          <span>Код {user.workplace_code}</span>
+                          <span>{t.header.codePrefix} {user.workplace_code}</span>
                         </>
                       )}
                     </button>
@@ -162,7 +164,7 @@ export const Header: React.FC<HeaderProps> = ({
                                 {acc.workplace.code}
                               </span>
                               <span>•</span>
-                              <span className="truncate">{acc.user.role_title || 'Сотрудник'}</span>
+                              <span className="truncate">{acc.user.role_title || t.common.employee}</span>
                             </div>
                           </div>
                           {isActive && <Check className="w-4 h-4 text-teal-600 flex-shrink-0" />}
@@ -182,7 +184,7 @@ export const Header: React.FC<HeaderProps> = ({
                       className="w-full mt-2 pt-2 border-t border-gray-100 dark:border-neutral-800 px-2.5 py-2 rounded-xl text-xs font-bold text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 flex items-center gap-1.5 transition cursor-pointer"
                     >
                       <PlusCircle className="w-3.5 h-3.5" />
-                      <span>Подключить или создать точку</span>
+                      <span>{t.header.connectOrCreatePoint}</span>
                     </button>
                   )}
                 </div>
@@ -192,7 +194,7 @@ export const Header: React.FC<HeaderProps> = ({
         )}
       </div>
 
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1.5 flex-shrink-0">
         {/* User profile & rate settings unified badge (hidden for superadmin in point viewing mode) */}
         {user && !isSuperadmin && (
           <button
@@ -200,20 +202,20 @@ export const Header: React.FC<HeaderProps> = ({
               triggerHaptic('light');
               onOpenRateSettings();
             }}
-            className="flex items-center gap-2 px-3 py-1.5 text-xs font-semibold bg-gray-100 dark:bg-neutral-800 text-gray-700 dark:text-gray-200 rounded-xl hover:bg-gray-200 dark:hover:bg-neutral-700 transition cursor-pointer active:scale-95"
-            title={`Настройки личного профиля (онлайн: ${onlineCount} чел.)`}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-gray-100 dark:bg-neutral-800 text-gray-700 dark:text-gray-200 rounded-xl hover:bg-gray-200 dark:hover:bg-neutral-700 transition cursor-pointer active:scale-95 max-w-[140px] sm:max-w-[175px]"
+            title={`${t.header.profileSettingsHint} (${t.header.onlineShort}: ${onlineCount})`}
           >
-            <div className="flex items-center gap-1.5">
-              <span className="relative flex h-2 w-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="relative flex h-2 w-2 flex-shrink-0">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                 <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
               </span>
-              <span className="font-bold">{user.name}</span>
+              <span className="font-bold truncate">{user.name}</span>
               {user.role_title && (
-                <span className="text-[10px] text-gray-400 font-normal">({user.role_title})</span>
+                <span className="text-[10px] text-gray-400 font-normal hidden sm:inline truncate">({user.role_title})</span>
               )}
             </div>
-            <Settings className="w-3.5 h-3.5 text-gray-400 ml-0.5" />
+            <Settings className="w-3.5 h-3.5 text-gray-400 flex-shrink-0" />
           </button>
         )}
       </div>

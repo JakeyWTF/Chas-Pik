@@ -16,6 +16,8 @@ import {
   generatePatternShiftsInSupabase,
   resetPlannedShiftsInSupabase,
 } from './src/services/supabaseService.ts';
+import { getCurrencyCode, getCurrencySymbol } from './src/lib/currency.ts';
+import { getLocale, getTranslations, normalizeLanguage, type Language } from './src/lib/i18n.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,6 +26,14 @@ const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT) : 3000;
 
 app.use(express.json());
+
+function resolveRequestLang(req: express.Request): Language {
+  const queryLang = normalizeLanguage(req.query.lang);
+  if (queryLang) return queryLang;
+  const headerLang = normalizeLanguage(req.headers['accept-language']);
+  if (headerLang) return headerLang;
+  return 'ru';
+}
 
 // Helper to get Telegram user ID or username from header or query param
 function getTgId(req: express.Request): string {
@@ -60,11 +70,12 @@ app.post('/api/auth/logout', (_req, res) => {
 
 // Login into personal employee profile by username and 4-digit PIN
 app.post('/api/auth/profile-login', async (req, res) => {
+  const t = getTranslations(resolveRequestLang(req));
   try {
     const { username, pin_code, tg_id } = req.body;
     const identifier = username || tg_id;
     if (!identifier) {
-      return res.status(400).json({ error: 'Укажите логин или Telegram ID' });
+      return res.status(400).json({ error: t.errors.enterLogin });
     }
 
     const result = await profileLoginInSupabase(identifier, pin_code || '');
@@ -75,7 +86,7 @@ app.post('/api/auth/profile-login', async (req, res) => {
     });
   } catch (error: any) {
     console.error('Error in /api/auth/profile-login:', error);
-    res.status(400).json({ error: error.message || 'Ошибка входа в профиль' });
+    res.status(400).json({ error: error.message || t.auth.telegramAuthError });
   }
 });
 
@@ -93,6 +104,7 @@ app.get('/api/users', async (req, res) => {
 
 // Create a new workplace point
 app.post(['/api/workplaces/create', '/api/places/create'], async (req, res) => {
+  const t = getTranslations(resolveRequestLang(req));
   try {
     const { name, pin_code, user_name, username, role_title, hourly_rate } = req.body;
     let tgId = getTgId(req) || req.body.tg_id;
@@ -101,14 +113,14 @@ app.post(['/api/workplaces/create', '/api/places/create'], async (req, res) => {
     }
 
     if (!name || !pin_code) {
-      return res.status(400).json({ error: 'Заполните название заведения и 4-значный ПИН' });
+      return res.status(400).json({ error: t.auth.workplaceAndPinRequired });
     }
 
     const cleanUsername = username ? username.trim() : (user_name ? user_name.trim() : 'user');
     const result = await createPointInSupabase({
       name,
       pin_code,
-      user_name: user_name || 'Сотрудник',
+      user_name: user_name || t.common.employee,
       username: cleanUsername,
       role_title,
       hourly_rate,
@@ -123,12 +135,13 @@ app.post(['/api/workplaces/create', '/api/places/create'], async (req, res) => {
     });
   } catch (error: any) {
     console.error('Error creating workplace in Supabase:', error);
-    res.status(500).json({ error: error.message || 'Ошибка создания заведения' });
+    res.status(500).json({ error: error.message || t.errors.actionCreatePoint });
   }
 });
 
 // Join existing workplace point by code + pin
 app.post(['/api/workplaces/join', '/api/places/join'], async (req, res) => {
+  const t = getTranslations(resolveRequestLang(req));
   try {
     const { code, pin_code, user_name, username, role_title, hourly_rate } = req.body;
     let tgId = getTgId(req) || req.body.tg_id;
@@ -137,14 +150,14 @@ app.post(['/api/workplaces/join', '/api/places/join'], async (req, res) => {
     }
 
     if (!code || !pin_code) {
-      return res.status(400).json({ error: 'Введите код точки и пин-код' });
+      return res.status(400).json({ error: t.auth.enterPointCodeAndPinError });
     }
 
     const cleanUsername = username ? username.trim() : (user_name ? user_name.trim() : 'user');
     const result = await joinPointInSupabase({
       code,
       pin_code,
-      user_name: user_name || 'Сотрудник',
+      user_name: user_name || t.common.employee,
       username: cleanUsername,
       role_title,
       hourly_rate,
@@ -159,7 +172,7 @@ app.post(['/api/workplaces/join', '/api/places/join'], async (req, res) => {
     });
   } catch (error: any) {
     console.error('Error joining workplace in Supabase:', error);
-    res.status(400).json({ error: error.message || 'Ошибка при входе в точку' });
+    res.status(400).json({ error: error.message || t.errors.actionJoinPoint });
   }
 });
 
@@ -222,11 +235,12 @@ app.get('/api/shifts', async (req, res) => {
 
 // Save or update ACTUAL shift (ФАКТ)
 app.post('/api/shifts', async (req, res) => {
+  const t = getTranslations(resolveRequestLang(req));
   try {
     const tgId = getTgId(req);
     const user = await fetchUserFromSupabase(tgId);
     if (!user || !user.workplace_code) {
-      return res.status(400).json({ error: 'Сначала подключитесь к точке' });
+      return res.status(400).json({ error: t.errors.pointNotFound });
     }
 
     const { date, start_time, end_time, hourly_rate, tips, is_day_off } = req.body;
@@ -240,12 +254,13 @@ app.post('/api/shifts', async (req, res) => {
       hourly_rate: Number(hourly_rate) || user.hourly_rate || 350,
       tips: Number(tips) || 0,
       is_day_off: is_day_off ? 1 : 0,
+      currency: req.body.currency || user.currency,
     });
 
     res.json({ success: true, shift });
   } catch (error: any) {
     console.error('Error saving actual shift in Supabase:', error);
-    res.status(500).json({ error: error.message || 'Ошибка сохранения фактической смены' });
+    res.status(500).json({ error: error.message || t.errors.actionSaveShift });
   }
 });
 
@@ -261,11 +276,12 @@ app.delete('/api/shifts/:id', async (req, res) => {
 
 // Confirm planned shift into actual shift
 app.post('/api/shifts/confirm-plan', async (req, res) => {
+  const t = getTranslations(resolveRequestLang(req));
   try {
     const tgId = getTgId(req);
     const user = await fetchUserFromSupabase(tgId);
     if (!user || !user.workplace_code) {
-      return res.status(400).json({ error: 'Сначала подключитесь к точке' });
+      return res.status(400).json({ error: t.errors.pointNotFound });
     }
 
     const { date, tips = 0 } = req.body;
@@ -279,11 +295,12 @@ app.post('/api/shifts/confirm-plan', async (req, res) => {
       hourly_rate: user.hourly_rate || 350,
       tips: Number(tips) || 0,
       is_day_off: 0,
+      currency: user.currency,
     });
 
-    res.json({ success: true, message: `Смена на ${date} подтверждена по факту!` });
+    res.json({ success: true, message: date });
   } catch (error: any) {
-    res.status(500).json({ error: error.message || 'Ошибка подтверждения смены' });
+    res.status(500).json({ error: error.message || t.errors.actionSaveShift });
   }
 });
 
@@ -316,11 +333,12 @@ app.get('/api/planned-shifts', async (req, res) => {
 
 // Save or update PLANNED shift
 app.post('/api/planned-shifts', async (req, res) => {
+  const t = getTranslations(resolveRequestLang(req));
   try {
     const tgId = getTgId(req);
     const user = await fetchUserFromSupabase(tgId);
     if (!user || !user.workplace_code) {
-      return res.status(400).json({ error: 'Сначала подключитесь к точке' });
+      return res.status(400).json({ error: t.errors.pointNotFound });
     }
 
     const { date, target_user_id, is_day_off, start_time, end_time, schedule_type } = req.body;
@@ -342,7 +360,7 @@ app.post('/api/planned-shifts', async (req, res) => {
     res.json({ success: true, plannedShift });
   } catch (error: any) {
     console.error('Error saving planned shift in Supabase:', error);
-    res.status(500).json({ error: error.message || 'Ошибка сохранения плана' });
+    res.status(500).json({ error: error.message || t.errors.actionSaveShift });
   }
 });
 
@@ -358,11 +376,12 @@ app.delete('/api/planned-shifts/:id', async (req, res) => {
 
 // Generate cyclic pattern
 app.post('/api/planned-shifts/generate-pattern', async (req, res) => {
+  const t = getTranslations(resolveRequestLang(req));
   try {
     const tgId = getTgId(req);
     const user = await fetchUserFromSupabase(tgId);
     if (!user || !user.workplace_code) {
-      return res.status(400).json({ error: 'Сначала подключитесь к точке' });
+      return res.status(400).json({ error: t.errors.pointNotFound });
     }
 
     const { target_user_id, pattern, start_date, day_in_cycle, target_month, start_time, end_time } = req.body;
@@ -383,17 +402,18 @@ app.post('/api/planned-shifts/generate-pattern', async (req, res) => {
     res.json({ success: true, count });
   } catch (error: any) {
     console.error('Error generating pattern in Supabase:', error);
-    res.status(500).json({ error: error.message || 'Ошибка генерации циклического графика' });
+    res.status(500).json({ error: error.message || t.errors.actionSaveShift });
   }
 });
 
 // Reset planned shifts for month
 app.post('/api/planned-shifts/reset', async (req, res) => {
+  const t = getTranslations(resolveRequestLang(req));
   try {
     const tgId = getTgId(req);
     const user = await fetchUserFromSupabase(tgId);
     if (!user || !user.workplace_code) {
-      return res.status(400).json({ error: 'Сначала подключитесь к точке' });
+      return res.status(400).json({ error: t.errors.pointNotFound });
     }
 
     const { month, target_user_id } = req.body;
@@ -410,12 +430,13 @@ app.post('/api/planned-shifts/reset', async (req, res) => {
     res.json({ success: true });
   } catch (error: any) {
     console.error('Error resetting planned shifts in Supabase:', error);
-    res.status(500).json({ error: error.message || 'Ошибка сброса смен' });
+    res.status(500).json({ error: error.message || t.errors.actionResetSchedule });
   }
 });
 
 // Shift swap exchange on PLANNED shifts (Биржа подмен)
 app.post('/api/planned-shifts/:id/swap', async (req, res) => {
+  const t = getTranslations(resolveRequestLang(req));
   try {
     const tgId = getTgId(req);
     const currentUser = await fetchUserFromSupabase(tgId);
@@ -427,10 +448,10 @@ app.post('/api/planned-shifts/:id/swap', async (req, res) => {
       username: currentUser.username || currentUser.name,
     });
 
-    res.json({ success: true, message: 'Действие с биржей успешно выполнено' });
+    res.json({ success: true });
   } catch (error: any) {
     console.error('Error in planned shift swap in Supabase:', error);
-    res.status(400).json({ error: error.message || 'Ошибка при обмене смены' });
+    res.status(400).json({ error: error.message || t.errors.actionSwapTake });
   }
 });
 
@@ -444,6 +465,13 @@ app.get('/api/report/summary', async (req, res) => {
     if (!user || !user.workplace_code) {
       return res.status(404).json({ error: 'User not found' });
     }
+
+    const lang: Language =
+      normalizeLanguage(req.query.lang) ||
+      normalizeLanguage(user.language) ||
+      resolveRequestLang(req);
+    const t = getTranslations(lang);
+    const locale = getLocale(lang);
 
     const { myShifts } = await fetchShiftsFromSupabase({
       pointCode: user.workplace_code,
@@ -459,19 +487,20 @@ app.get('/api/report/summary', async (req, res) => {
     let totalTips = 0;
 
     const [year, m] = month.split('-');
-    const monthNames = [
-      'январь', 'февраль', 'март', 'апрель', 'май', 'июнь',
-      'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь'
-    ];
-    const monthName = monthNames[parseInt(m, 10) - 1] || month;
+    const monthName = t.dates.monthsNominative[parseInt(m, 10) - 1] || month;
 
-    let text = `📄 ТАБЕЛЬ УЧЕТА СМЕН ЗА ${monthName.toUpperCase()} ${year}\n`;
-    text += `👤 Сотрудник: ${user.name} (${user.role_title})\n`;
-    text += `🏢 Заведение: ${user.workplace_name || 'Точка'} [${user.workplace_code || '---'}]\n`;
+    const currencyCode = getCurrencyCode(user.currency);
+    const sym = getCurrencySymbol(currencyCode);
+
+    let text = `${t.report.titlePrefix} ${monthName.toUpperCase()} ${year}\n`;
+    text += `${t.report.employeeLine} ${user.name} (${user.role_title})\n`;
+    text += `${t.report.workplaceLine} ${user.workplace_name || t.common.point} [${user.workplace_code || '---'}]\n`;
+    text += `${t.report.currencyLine} ${currencyCode} (${sym})\n`;
     text += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
 
     myShifts.forEach((s) => {
       const d = s.date.split('-')[2];
+      const shiftSym = getCurrencySymbol(s.currency || currencyCode);
       totalHours += s.hours_worked;
       const baseEarned = (s.base_earned !== undefined) ? s.base_earned : ((s.total_earned || 0) - (s.tips || 0));
       const personalEarned = s.personal_sales_earned || 0;
@@ -482,35 +511,35 @@ app.get('/api/report/summary', async (req, res) => {
       totalSharedSalesEarned += sharedEarned;
       totalTips += s.tips || 0;
 
-      text += `📅 ${d}.${m} | ${s.start_time} - ${s.end_time} (${s.hours_worked}ч) → ${baseEarned.toLocaleString('ru-RU')} ₽`;
+      text += `📅 ${d}.${m} | ${s.start_time} - ${s.end_time} (${s.hours_worked}${t.common.hoursShort}) → ${baseEarned.toLocaleString(locale)} ${shiftSym}`;
       if (personalEarned > 0) {
-        text += ` + личн. %: ${personalEarned.toLocaleString('ru-RU')} ₽`;
+        text += ` + ${t.report.personalPctShort}: ${personalEarned.toLocaleString(locale)} ${shiftSym}`;
       }
       if (sharedEarned > 0) {
-        text += ` + % точки: ${sharedEarned.toLocaleString('ru-RU')} ₽`;
+        text += ` + ${t.report.sharedPctShort}: ${sharedEarned.toLocaleString(locale)} ${shiftSym}`;
       }
       if (s.tips > 0) {
-        text += ` + чай: ${s.tips.toLocaleString('ru-RU')} ₽`;
+        text += ` + ${t.report.tipsShort}: ${s.tips.toLocaleString(locale)} ${shiftSym}`;
       }
       text += `\n`;
     });
 
     const grandTotal = totalBaseEarned + totalPersonalSalesEarned + totalSharedSalesEarned + totalTips;
     text += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
-    text += `⚡ Всего смен: ${myShifts.length}\n`;
-    text += `⏱ Отработано часов: ${totalHours.toFixed(1)} ч\n`;
-    text += `💵 Базовая часть (оклад/часы): ${totalBaseEarned.toLocaleString('ru-RU')} ₽\n`;
+    text += `${t.report.totalShiftsLine} ${myShifts.length}\n`;
+    text += `${t.report.totalHoursLine} ${totalHours.toFixed(1)} ${t.common.hoursShort}\n`;
+    text += `${t.report.basePayLine} ${totalBaseEarned.toLocaleString(locale)} ${sym}\n`;
     if (totalPersonalSalesEarned > 0) {
-      text += `📈 Личный % от продаж: ${totalPersonalSalesEarned.toLocaleString('ru-RU')} ₽\n`;
+      text += `${t.report.personalSalesLine} ${totalPersonalSalesEarned.toLocaleString(locale)} ${sym}\n`;
     }
     if (totalSharedSalesEarned > 0) {
-      text += `🏢 % от общей кассы заведения: ${totalSharedSalesEarned.toLocaleString('ru-RU')} ₽\n`;
+      text += `${t.report.sharedSalesLine} ${totalSharedSalesEarned.toLocaleString(locale)} ${sym}\n`;
     }
     if (totalTips > 0) {
-      text += `💰 Личные чаевые: ${totalTips.toLocaleString('ru-RU')} ₽\n`;
+      text += `${t.report.tipsLine} ${totalTips.toLocaleString(locale)} ${sym}\n`;
     }
-    text += `🏆 ИТОГО НА РУКИ: ${grandTotal.toLocaleString('ru-RU')} ₽\n`;
-    text += `\nСформировано автоматически в ЧасПик @chaspik_app`;
+    text += `${t.report.grandTotalLine} ${grandTotal.toLocaleString(locale)} ${sym}\n`;
+    text += `\n${t.report.footerLine}`;
 
     res.json({
       text,
@@ -522,6 +551,7 @@ app.get('/api/report/summary', async (req, res) => {
         totalSharedSalesEarned,
         totalTips,
         grandTotal,
+        currency: currencyCode,
       },
     });
   } catch (error) {

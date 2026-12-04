@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
-import { Store, KeyRound, UserCheck, PlusCircle, LogIn, Sparkles, ShieldCheck, User as UserIcon } from 'lucide-react';
+import { PlusCircle, LogIn, User as UserIcon } from 'lucide-react';
 import { User } from '../types';
 import { triggerHaptic, getTelegramUser } from '../lib/telegram';
 import { BrandLogo } from './BrandLogo';
+import { useLanguage } from '../contexts/LanguageContext';
+import { getCurrencySymbol } from '../lib/currency';
 
 interface AuthScreenProps {
   currentUser: User | null;
@@ -15,6 +17,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onSuccess,
   onClose,
 }) => {
+  const { lang, t } = useLanguage();
   const tgUser = getTelegramUser();
   const currentTgId = currentUser?.tg_id || (tgUser?.id ? String(tgUser.id) : '777001');
   const tgFirstName = tgUser?.first_name || (currentUser?.name && currentUser.name !== 'Новый сотрудник' ? currentUser.name : '');
@@ -25,14 +28,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [pointCode, setPointCode] = useState('BAR-409');
   const [pinCode, setPinCode] = useState('1234');
   const [pointName, setPointName] = useState('');
-  const [userName, setUserName] = useState(tgFirstName || 'Влад');
-  const [roleTitle, setRoleTitle] = useState('Бар');
+  const [userName, setUserName] = useState(tgFirstName || '');
+  const [roleTitle, setRoleTitle] = useState(t.auth.roleBaristaDefault);
   const [hourlyRate, setHourlyRate] = useState(350);
 
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const commonRoles = ['Бар', 'Официант', 'Бариста', 'Повар', 'Кассир', 'Хостес'];
+  const commonRoles =
+    lang === 'en'
+      ? ['Bartender', 'Server', 'Barista', 'Cook', 'Cashier', 'Host']
+      : ['Бар', 'Официант', 'Бариста', 'Повар', 'Кассир', 'Хостес'];
 
   // Handle Join by Point Code + PIN
   const handleJoin = async (e: React.FormEvent) => {
@@ -51,20 +57,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         body: JSON.stringify({
           code: pointCode.trim().toUpperCase(),
           pin_code: pinCode.trim(),
-          user_name: userName.trim() || 'Сотрудник',
-          role_title: roleTitle.trim() || 'Бар',
+          user_name: userName.trim() || t.common.employee,
+          role_title: roleTitle.trim() || t.auth.roleBaristaDefault,
         }),
       });
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Неверный код точки или пин-код');
+        throw new Error(data.error || t.errors.wrongPin);
       }
 
       triggerHaptic('success');
       onSuccess(data.workplace, data.user);
     } catch (err: any) {
-      setError(err.message || 'Ошибка подключения к точке');
+      setError(err.message || t.errors.actionJoinPoint);
       triggerHaptic('error');
     } finally {
       setIsLoading(false);
@@ -88,8 +94,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         body: JSON.stringify({
           name: pointName.trim(),
           pin_code: pinCode.trim(),
-          user_name: userName.trim() || 'Сотрудник',
-          role_title: roleTitle.trim() || 'Бар',
+          user_name: userName.trim() || t.common.employee,
+          role_title: roleTitle.trim() || t.auth.roleBaristaDefault,
           default_rate_type: 'hourly',
           hourly_rate: Number(hourlyRate) || 350,
         }),
@@ -97,13 +103,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Ошибка создания точки');
+        throw new Error(data.error || t.errors.actionCreatePoint);
       }
 
       triggerHaptic('success');
       onSuccess(data.workplace, data.user);
     } catch (err: any) {
-      setError(err.message || 'Ошибка создания точки');
+      setError(err.message || t.errors.actionCreatePoint);
       triggerHaptic('error');
     } finally {
       setIsLoading(false);
@@ -128,7 +134,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             onClick={onClose}
             className="absolute top-4 right-4 text-xs font-semibold px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-neutral-800 text-gray-500 hover:text-gray-900 dark:hover:text-white"
           >
-            Закрыть
+            {t.common.close}
           </button>
         )}
 
@@ -162,7 +168,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             }`}
           >
             <LogIn className="w-3.5 h-3.5" />
-            <span>Войти по коду точки</span>
+            <span>{t.auth.joinPointCardTitle}</span>
           </button>
 
           <button
@@ -179,7 +185,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             }`}
           >
             <PlusCircle className="w-3.5 h-3.5" />
-            <span>Создать новую точку</span>
+            <span>{t.auth.createPointCardTitle}</span>
           </button>
         </div>
 
@@ -193,7 +199,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           <form onSubmit={handleJoin} className="space-y-3.5">
             <div>
               <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                Код точки:
+                {t.auth.pointCodeLabel}
               </label>
               <input
                 type="text"
@@ -207,7 +213,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                4-значный Пин-код заведения:
+                {t.auth.pointPinLabel}
               </label>
               <input
                 type="password"
@@ -222,12 +228,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                Ваше имя / никнейм для расписания:
+                {t.auth.yourScheduleNameLabel}
               </label>
               <input
                 type="text"
                 required
-                placeholder="например: Влад"
+                placeholder={t.auth.yourNamePlaceholder}
                 value={userName}
                 onChange={(e) => setUserName(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm focus:ring-2 focus:ring-teal-500 outline-none"
@@ -236,7 +242,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                Должность:
+                {t.auth.roleLabel}:
               </label>
               <div className="flex flex-wrap gap-1.5 mb-1.5">
                 {commonRoles.map((r) => (
@@ -264,19 +270,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               disabled={isLoading}
               className="w-full py-3.5 mt-2 rounded-2xl bg-teal-500 hover:bg-teal-600 active:scale-[0.99] text-white font-extrabold text-sm shadow-lg shadow-teal-500/25 transition cursor-pointer"
             >
-              {isLoading ? 'Проверка...' : 'Войти в заведение'}
+              {isLoading ? t.auth.checkingBtn : t.auth.enterVenueBtn}
             </button>
           </form>
         ) : (
           <form onSubmit={handleCreate} className="space-y-3.5">
             <div>
               <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                Название заведения:
+                {t.auth.workplaceNameLabel}
               </label>
               <input
                 type="text"
                 required
-                placeholder="например: Кофейня «Сёрф», Ресторан «Маяк»"
+                placeholder={t.auth.workplaceNamePlaceholder}
                 value={pointName}
                 onChange={(e) => setPointName(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm focus:ring-2 focus:ring-orange-500 outline-none"
@@ -285,13 +291,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                Придумайте 4-значный ПИН для коллег:
+                {t.auth.setPinProtectLabel}
               </label>
               <input
                 type="password"
                 maxLength={4}
                 required
-                placeholder="например: 1234"
+                placeholder="1234"
                 value={pinCode}
                 onChange={(e) => setPinCode(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm font-mono tracking-widest text-center focus:ring-2 focus:ring-orange-500 outline-none"
@@ -300,12 +306,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                Ваше имя:
+                {t.auth.yourNameLabel}
               </label>
               <input
                 type="text"
                 required
-                placeholder="например: Влад"
+                placeholder={t.auth.yourNamePlaceholder}
                 value={userName}
                 onChange={(e) => setUserName(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-800 text-sm focus:ring-2 focus:ring-orange-500 outline-none"
@@ -315,7 +321,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Должность:
+                  {t.auth.roleLabel}:
                 </label>
                 <input
                   type="text"
@@ -326,7 +332,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
-                  Ставка (₽/ч):
+                  {t.auth.hourlyRateLabel} ({getCurrencySymbol(undefined)}{t.common.perHourShort}):
                 </label>
                 <input
                   type="number"
@@ -342,7 +348,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               disabled={isLoading}
               className="w-full py-3.5 mt-2 rounded-2xl bg-orange-500 hover:bg-orange-600 active:scale-[0.99] text-white font-extrabold text-sm shadow-lg shadow-orange-500/25 transition cursor-pointer"
             >
-              {isLoading ? 'Создаем...' : 'Создать точку и сгенерировать код'}
+              {isLoading ? t.auth.creatingBtn : t.auth.createAndGenerateCodeBtn}
             </button>
           </form>
         )}
@@ -350,22 +356,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         {/* Quick Demo Pre-fill Box for instant preview */}
         <div className="mt-5 pt-3.5 border-t border-gray-100 dark:border-neutral-800 text-center">
           <div className="text-[11px] text-gray-400 font-semibold mb-2">
-            Быстрый вход в демонстрационную точку:
+            {t.auth.quickDemoLabel}
           </div>
           <div className="flex flex-wrap gap-2 justify-center">
             <button
               type="button"
-              onClick={() => handleQuickLogin('BAR-409', '1234', 'Влад', 'Бар')}
+              onClick={() => handleQuickLogin('BAR-409', '1234', lang === 'en' ? 'Alex' : 'Влад', commonRoles[0])}
               className="px-2.5 py-1.5 rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800 text-[11px] font-semibold hover:bg-teal-100"
             >
-              🍸 Бармен Влад (BAR-409)
+              🍸 {commonRoles[0]} (BAR-409)
             </button>
             <button
               type="button"
-              onClick={() => handleQuickLogin('BAR-409', '1234', 'Мария', 'Официант')}
+              onClick={() => handleQuickLogin('BAR-409', '1234', lang === 'en' ? 'Maria' : 'Мария', commonRoles[1])}
               className="px-2.5 py-1.5 rounded-lg bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800 text-[11px] font-semibold hover:bg-orange-100"
             >
-              🥗 Официант Мария
+              🥗 {commonRoles[1]}
             </button>
           </div>
         </div>

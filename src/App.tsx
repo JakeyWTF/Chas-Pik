@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { CalendarDays, Users, ShieldCheck, ArrowLeft, LogOut } from 'lucide-react';
-import { User, Shift, PlannedShift, MonthStats, PlanStats, RateType, ScheduleMode, FixedPattern, OnlinePresenceUser, LinkedPointAccount } from './types';
+import { CalendarDays, Users, ArrowLeft, LogOut } from 'lucide-react';
+import { User, Shift, PlannedShift, MonthStats, PlanStats, RateType, ScheduleMode, FixedPattern, OnlinePresenceUser, LinkedPointAccount, CurrencyCode, Language } from './types';
 import { initTelegramApp, getTelegramUser, triggerHaptic } from './lib/telegram';
 import { supabase } from './lib/supabase';
+import { useLanguage } from './contexts/LanguageContext';
 import { Header } from './components/Header';
 import { StartScreen } from './components/StartScreen';
 import { FinancialDashboard } from './components/FinancialDashboard';
@@ -26,9 +27,14 @@ import {
   generatePatternShiftsInSupabase,
   resetPlannedShiftsInSupabase,
   updateRateSettingsInSupabase,
+  verifySuperadminSessionInSupabase,
+  fetchAllPointsForSuperadmin,
+  clearLegacyUserLocalCaches,
 } from './services/supabaseService';
 
 export default function App() {
+  const { lang, setLang, applyProfileLanguageIfUnset, t } = useLanguage();
+
   // Superadmin Mode state
   const [isSuperadmin, setIsSuperadmin] = useState<boolean>(() => {
     return localStorage.getItem('chaspik_is_superadmin') === 'true';
@@ -62,8 +68,10 @@ export default function App() {
   const [selectedDate, setSelectedDate] = useState<string>(defaultDateStr);
 
   // Shifts state (FACT vs PLAN)
-  const [myShifts, setMyShifts] = useState<Shift[]>([]); // Active point actual worked shifts
-  const [stats, setStats] = useState<MonthStats>({ totalEarned: 0, totalHours: 0, shiftsCount: 0 }); // Active point stats
+  const [myShifts, setMyShifts] = useState<Shift[]>([]); // Active point own actual worked shifts
+  const [allPointShifts, setAllPointShifts] = useState<Shift[]>([]); // Active point ALL employees' actual worked shifts
+  const [stats, setStats] = useState<MonthStats>({ totalEarned: 0, totalHours: 0, shiftsCount: 0 }); // Active point own stats
+  const [allPointStats, setAllPointStats] = useState<MonthStats>({ totalEarned: 0, totalHours: 0, shiftsCount: 0 }); // Active point ALL employees' stats
 
   // Multi-point Calendar state (ALL linked points combined)
   const [allMyShifts, setAllMyShifts] = useState<Shift[]>([]);
@@ -75,6 +83,7 @@ export default function App() {
   const [plannedShifts, setPlannedShifts] = useState<PlannedShift[]>([]); // Active point team schedule
   const [planStats, setPlanStats] = useState<PlanStats>({ plannedTotalEarned: 0, plannedTotalHours: 0, plannedShiftsCount: 0 });
   const [teamMembers, setTeamMembers] = useState<User[]>([]);
+  const [teamMonthStr, setTeamMonthStr] = useState<string>(defaultDateStr.slice(0, 7));
 
   // Realtime Presence state for online users
   const [onlineUsers, setOnlineUsers] = useState<OnlinePresenceUser[]>([]);
@@ -130,7 +139,7 @@ export default function App() {
         {
           user_id: currentUser.id,
           username: currentUser.username || currentUser.name,
-          role: currentUser.role_title || 'Сотрудник',
+          role: currentUser.role_title || t.common.employee,
           name: currentUser.name,
           workplace_code: currentUser.workplace_code,
         }
@@ -146,7 +155,7 @@ export default function App() {
           await channel.track({
             user_id: currentUser.id,
             username: currentUser.username || currentUser.name,
-            role: currentUser.role_title || 'Сотрудник',
+            role: currentUser.role_title || t.common.employee,
             name: currentUser.name,
             workplace_code: currentUser.workplace_code,
             online_at: new Date().toISOString(),
@@ -158,24 +167,22 @@ export default function App() {
       channel.unsubscribe();
       supabase.removeChannel(channel);
     };
-  }, [currentUser?.id, currentUser?.workplace_code, currentUser?.username, currentUser?.role_title, currentUser?.name]);
+  }, [currentUser?.id, currentUser?.workplace_code, currentUser?.username, currentUser?.role_title, currentUser?.name, t.common.employee]);
 
   const onlineCount = Math.max(1, onlineUsers.length);
 
   // Format month string YYYY-MM
   const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
-  const monthNames = [
-    'январе', 'феврале', 'марте', 'апреле', 'мае', 'июне',
-    'июле', 'августе', 'сентябре', 'октябре', 'ноябре', 'декабре'
-  ];
-  const currentMonthLocative = monthNames[currentDate.getMonth()] || 'месяце';
+  const activePointShiftsMonth = activeTab === 'team' ? teamMonthStr : currentMonthStr;
+  const currentMonthLocative = t.dates.monthsLocative[currentDate.getMonth()] || t.header.monthFallback;
 
   // Initialize Telegram WebApp SDK
   useEffect(() => {
     initTelegramApp();
     try {
-      // Clean up legacy multi-profile local cache on shared devices
+      // Clean up legacy localStorage rate/profile caches so Supabase stays single source of truth
       localStorage.removeItem('chaspik_saved_accounts');
+      clearLegacyUserLocalCaches();
     } catch (e) {
       console.warn('Storage cleanup notice:', e);
     }
@@ -192,43 +199,74 @@ export default function App() {
 
   // Fetch current user & workplace profile directly from Supabase
   const fetchUserProfile = useCallback(async (tgIdToFetch: string) => {
-    // Check if superadmin session was previously active
+    // Verify superadmin session strictly against DB Admin account (role=superadmin)
     if (localStorage.getItem('chaspik_is_superadmin') === 'true') {
-      setIsSuperadmin(true);
-      const savedPointStr = localStorage.getItem('chaspik_superadmin_selected_point');
-      if (savedPointStr) {
-        try {
-          const point = JSON.parse(savedPointStr);
-          const superUser: User = {
-            id: 'superadmin-' + point.id,
-            tg_id: 'superadmin',
-            username: 'admin',
-            name: 'Суперадминистратор',
-            role: 'admin',
-            role_title: 'Суперадмин',
-            workplace_id: point.id,
-            workplace_code: point.code,
-            workplace_name: point.name,
-            default_rate_type: 'hourly',
-            hourly_rate: 0,
-            shift_flat_rate: 0,
-            sales_percent: 0,
-            schedule_mode: 'weekly',
-            fixed_pattern: '2/2',
-            created_at: new Date().toISOString(),
-            is_superadmin: true,
-          };
-          setCurrentUser(superUser);
+      try {
+        const savedAdminId = localStorage.getItem('chaspik_superadmin_user_id');
+        const verification = await verifySuperadminSessionInSupabase(savedAdminId);
+        if (!verification.valid) {
+          localStorage.removeItem('chaspik_is_superadmin');
+          localStorage.removeItem('chaspik_superadmin_user_id');
+          localStorage.removeItem('chaspik_superadmin_selected_point');
+          setIsSuperadmin(false);
           setIsSuperadminOverviewOpen(false);
+        } else {
+          setIsSuperadmin(true);
+          if (verification.user?.id) {
+            localStorage.setItem('chaspik_superadmin_user_id', verification.user.id);
+          }
+          const savedPointStr = localStorage.getItem('chaspik_superadmin_selected_point');
+          if (savedPointStr) {
+            try {
+              let point = JSON.parse(savedPointStr);
+              try {
+                const latestPoints = await fetchAllPointsForSuperadmin();
+                const freshPoint =
+                  latestPoints.find((p) => p.id === point.id) ||
+                  latestPoints.find((p) => point.code && p.code.toUpperCase() === String(point.code).toUpperCase());
+                if (freshPoint) {
+                  point = { id: freshPoint.id, code: freshPoint.code, name: freshPoint.name };
+                  localStorage.setItem('chaspik_superadmin_selected_point', JSON.stringify(point));
+                }
+              } catch {}
+              const superUser: User = {
+                id: 'superadmin-' + point.id,
+                tg_id: 'superadmin',
+                username: 'Admin',
+                name: t.auth.superadminTitle,
+                role: 'superadmin',
+                role_title: t.auth.superadminRole,
+                workplace_id: point.id,
+                workplace_code: point.code,
+                workplace_name: point.name,
+                default_rate_type: 'hourly',
+                hourly_rate: 0,
+                shift_flat_rate: 0,
+                sales_percent: 0,
+                schedule_mode: 'weekly',
+                fixed_pattern: '2/2',
+                created_at: new Date().toISOString(),
+                is_superadmin: true,
+              };
+              setCurrentUser(superUser);
+              setIsSuperadminOverviewOpen(false);
+              setIsInitializing(false);
+              return;
+            } catch (e) {
+              console.warn('Superadmin stored point error:', e);
+            }
+          }
+          setIsSuperadminOverviewOpen(true);
           setIsInitializing(false);
           return;
-        } catch (e) {
-          console.warn('Superadmin stored point error:', e);
         }
+      } catch (e) {
+        console.warn('Superadmin verification error:', e);
+        localStorage.removeItem('chaspik_is_superadmin');
+        localStorage.removeItem('chaspik_superadmin_user_id');
+        setIsSuperadmin(false);
+        setIsSuperadminOverviewOpen(false);
       }
-      setIsSuperadminOverviewOpen(true);
-      setIsInitializing(false);
-      return;
     }
 
     if (!tgIdToFetch || sessionStorage.getItem('chaspik_manual_logout') === '1') {
@@ -241,6 +279,7 @@ export default function App() {
     try {
       const user = await fetchUserFromSupabase(tgIdToFetch);
       if (user && user.workplace_code) {
+        if (user.language) applyProfileLanguageIfUnset(user.language);
         setCurrentUser(user);
         const accounts = await fetchLinkedAccountsForUser(user);
         if (accounts.length > 0) {
@@ -266,7 +305,7 @@ export default function App() {
     } finally {
       setIsInitializing(false);
     }
-  }, []);
+  }, [applyProfileLanguageIfUnset, t.auth.superadminRole, t.auth.superadminTitle]);
 
   // Fetch team members list for workplace directly from Supabase
   const fetchTeamMembers = useCallback(async (workplaceCode: string) => {
@@ -290,7 +329,9 @@ export default function App() {
         username: user.username,
       });
       setMyShifts(res.myShifts || []);
+      setAllPointShifts(res.allShifts || []);
       setStats(res.stats || { totalEarned: 0, totalHours: 0, shiftsCount: 0 });
+      setAllPointStats(res.allPointStats || { totalEarned: 0, totalHours: 0, shiftsCount: 0 });
       setPlannedShifts(res.plannedShifts || []);
       setPlanStats(res.planStats || { plannedTotalEarned: 0, plannedTotalHours: 0, plannedShiftsCount: 0 });
     } catch (err) {
@@ -342,18 +383,118 @@ export default function App() {
     [isSuperadmin]
   );
 
+  // Force reload active point, profile, team members & shifts directly from Supabase
+  const refreshWorkspaceData = useCallback(async () => {
+    if (isSuperadmin) {
+      try {
+        const latestPoints = await fetchAllPointsForSuperadmin();
+        const savedPointRaw = localStorage.getItem('chaspik_superadmin_selected_point');
+        let parsedSaved: { id?: string; code?: string } | null = null;
+        try {
+          if (savedPointRaw) parsedSaved = JSON.parse(savedPointRaw);
+        } catch {}
+
+        const targetId = currentUser?.workplace_id || parsedSaved?.id;
+        const targetCode = currentUser?.workplace_code || parsedSaved?.code;
+        const freshPoint =
+          latestPoints.find((p) => targetId && p.id === targetId) ||
+          latestPoints.find((p) => targetCode && p.code.toUpperCase() === String(targetCode).toUpperCase());
+
+        if (freshPoint && currentUser) {
+          const pointPayload = { id: freshPoint.id, code: freshPoint.code, name: freshPoint.name };
+          localStorage.setItem('chaspik_superadmin_selected_point', JSON.stringify(pointPayload));
+          const updatedSuper: User = {
+            ...currentUser,
+            workplace_id: freshPoint.id,
+            workplace_code: freshPoint.code,
+            workplace_name: freshPoint.name,
+          };
+          setCurrentUser(updatedSuper);
+          await Promise.all([
+            fetchShiftsData(activePointShiftsMonth, updatedSuper),
+            fetchTeamMembers(freshPoint.code),
+          ]);
+          return;
+        }
+      } catch (err) {
+        console.warn('Superadmin workspace refresh error:', err);
+      }
+
+      if (currentUser?.workplace_code) {
+        await Promise.all([
+          fetchShiftsData(activePointShiftsMonth, currentUser),
+          fetchTeamMembers(currentUser.workplace_code),
+        ]);
+      }
+      return;
+    }
+
+    const lookupId =
+      (currentUser?.id && !currentUser.id.startsWith('superadmin-') ? currentUser.id : '') ||
+      activeTgId ||
+      currentUser?.username ||
+      '';
+    if (!lookupId) return;
+
+    try {
+      const freshUser = await fetchUserFromSupabase(lookupId);
+      if (!freshUser) return;
+      const freshAccounts = await fetchLinkedAccountsForUser(freshUser);
+      const resolvedAccounts: LinkedPointAccount[] =
+        freshAccounts.length > 0
+          ? freshAccounts
+          : [
+              {
+                user: freshUser,
+                workplace: {
+                  id: String(freshUser.workplace_id || freshUser.workplace_code || ''),
+                  code: String(freshUser.workplace_code || ''),
+                  name: String(freshUser.workplace_name || freshUser.workplace_code || ''),
+                },
+              },
+            ];
+      setLinkedAccounts(resolvedAccounts);
+
+      const activeAcc =
+        resolvedAccounts.find((a) => a.user.id === freshUser.id) ||
+        resolvedAccounts.find((a) => a.workplace.id === currentUser?.workplace_id) ||
+        resolvedAccounts[0];
+      const nextUser = activeAcc?.user || freshUser;
+      if (nextUser.language) applyProfileLanguageIfUnset(nextUser.language);
+      setCurrentUser(nextUser);
+
+      await Promise.all([
+        fetchShiftsData(activePointShiftsMonth, nextUser),
+        nextUser.workplace_code ? fetchTeamMembers(nextUser.workplace_code) : Promise.resolve(),
+        fetchCalendarShiftsData(currentMonthStr, resolvedAccounts, nextUser),
+      ]);
+    } catch (err) {
+      console.warn('Workspace refresh error:', err);
+    }
+  }, [
+    isSuperadmin,
+    currentUser,
+    activeTgId,
+    currentMonthStr,
+    activePointShiftsMonth,
+    fetchShiftsData,
+    fetchTeamMembers,
+    fetchCalendarShiftsData,
+    applyProfileLanguageIfUnset,
+  ]);
+
   // Load user profile when activeTgId changes
   useEffect(() => {
     fetchUserProfile(activeTgId);
   }, [activeTgId, fetchUserProfile]);
 
-  // Load active point shifts & team when user profile changes
+  // Load active point shifts & team when user profile or active point month changes
   useEffect(() => {
     if (currentUser?.workplace_code) {
-      fetchShiftsData(currentMonthStr, currentUser);
+      fetchShiftsData(activePointShiftsMonth, currentUser);
       fetchTeamMembers(currentUser.workplace_code);
     }
-  }, [currentMonthStr, currentUser, fetchShiftsData, fetchTeamMembers]);
+  }, [activePointShiftsMonth, currentUser, fetchShiftsData, fetchTeamMembers]);
 
   // Load multi-point Calendar shifts across ALL linked points
   useEffect(() => {
@@ -394,12 +535,21 @@ export default function App() {
       const targetPointCode =
         planned?.workplace_code || planned?.workplace_id || currentUser.workplace_code;
       const targetAcc = linkedAccounts.find((a) => a.workplace.code === targetPointCode);
-      const targetUser = targetAcc?.user || currentUser;
+      const targetMember = planned
+        ? teamMembers.find(
+            (m) =>
+              m.id === planned.user_id ||
+              (planned.user_name &&
+                (m.username?.toLowerCase() === planned.user_name.toLowerCase() ||
+                  m.name?.toLowerCase() === planned.user_name.toLowerCase()))
+          )
+        : undefined;
+      const targetUser = targetMember || targetAcc?.user || currentUser;
 
       await saveActualShiftToSupabase({
         point_code: targetPointCode,
         user_id: targetUser.id,
-        username: targetUser.username || targetUser.name,
+        username: targetUser.username || targetUser.name || planned?.user_name || currentUser.username || '',
         date: dateStr,
         start_time: planned?.start_time || '12:00',
         end_time: planned?.end_time || '00:00',
@@ -412,9 +562,10 @@ export default function App() {
         shared_sales: planned?.planned_shared_sales || 0,
         tips: 0,
         is_day_off: 0,
+        currency: targetUser.currency,
       });
       await Promise.all([
-        fetchShiftsData(currentMonthStr, currentUser),
+        fetchShiftsData(activePointShiftsMonth, currentUser),
         fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser),
       ]);
     } catch (err) {
@@ -427,12 +578,19 @@ export default function App() {
     if (!currentUser?.workplace_code) return;
     const targetPointCode = shiftData.point_code || currentUser.workplace_code;
     const targetAcc = linkedAccounts.find((a) => a.workplace.code === targetPointCode);
-    const targetUser = targetAcc?.user || currentUser;
+    const targetMember = teamMembers.find(
+      (m) =>
+        (shiftData.target_user_id && m.id === shiftData.target_user_id) ||
+        (shiftData.target_username &&
+          (m.username?.toLowerCase() === String(shiftData.target_username).toLowerCase() ||
+            m.name?.toLowerCase() === String(shiftData.target_username).toLowerCase()))
+    );
+    const targetUser = targetMember || targetAcc?.user || currentUser;
 
     await saveActualShiftToSupabase({
       point_code: targetPointCode,
-      user_id: shiftData.target_user_id || targetUser.id,
-      username: shiftData.target_username || targetUser.username || targetUser.name,
+      user_id: targetMember?.id || shiftData.target_user_id || targetUser.id,
+      username: targetMember?.username || shiftData.target_username || targetUser.username || targetUser.name,
       date: shiftData.date,
       start_time: shiftData.start_time || '12:00',
       end_time: shiftData.end_time || '00:00',
@@ -446,9 +604,10 @@ export default function App() {
       tips: Number(shiftData.tips) || 0,
       comment: shiftData.comment,
       is_day_off: shiftData.is_day_off ? 1 : 0,
+      currency: shiftData.currency || targetUser.currency,
     });
     await Promise.all([
-      fetchShiftsData(currentMonthStr, currentUser),
+      fetchShiftsData(activePointShiftsMonth, currentUser),
       fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser),
     ]);
   };
@@ -458,7 +617,7 @@ export default function App() {
     if (!currentUser) return;
     await deleteShiftInSupabase(shiftId);
     await Promise.all([
-      fetchShiftsData(currentMonthStr, currentUser),
+      fetchShiftsData(activePointShiftsMonth, currentUser),
       fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser),
     ]);
   };
@@ -509,7 +668,7 @@ export default function App() {
     });
 
     await Promise.all([
-      fetchShiftsData(currentMonthStr, currentUser),
+      fetchShiftsData(activePointShiftsMonth, currentUser),
       fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser),
     ]);
   };
@@ -520,7 +679,7 @@ export default function App() {
     setPlannedShifts((prev) => prev.filter((s) => s.id !== shiftId));
     await deleteShiftInSupabase(shiftId);
     await Promise.all([
-      fetchShiftsData(currentMonthStr, currentUser),
+      fetchShiftsData(activePointShiftsMonth, currentUser),
       fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser),
     ]);
   };
@@ -548,7 +707,7 @@ export default function App() {
       end_time: patternData.end_time,
     });
     await Promise.all([
-      fetchShiftsData(currentMonthStr, currentUser),
+      fetchShiftsData(activePointShiftsMonth, currentUser),
       fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser),
     ]);
   };
@@ -573,6 +732,7 @@ export default function App() {
       })
     );
 
+    let resetErr: any = null;
     try {
       await resetPlannedShiftsInSupabase({
         point_code: currentUser.workplace_code,
@@ -582,11 +742,13 @@ export default function App() {
       });
     } catch (e) {
       console.error('Reset shifts error:', e);
+      resetErr = e;
     }
     await Promise.all([
-      fetchShiftsData(currentMonthStr, currentUser),
+      fetchShiftsData(activePointShiftsMonth, currentUser),
       fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser),
     ]);
+    if (resetErr) throw resetErr;
   };
 
   // Shift swap actions on planned shifts (Биржа подмен) directly in Supabase
@@ -598,7 +760,7 @@ export default function App() {
       prev.map((ps) => {
         if (ps.id === shiftId) {
           if (action === 'request') {
-            return { ...ps, swap_status: 'seeking_swap', swap_note: _note || 'Ищу замену на эту смену' };
+            return { ...ps, swap_status: 'seeking_swap', swap_note: _note || t.calendar.seekingSwapShort };
           }
           if (action === 'cancel') {
             return { ...ps, swap_status: 'none', swap_note: undefined };
@@ -617,6 +779,7 @@ export default function App() {
       })
     );
 
+    let swapErr: any = null;
     try {
       await swapShiftInSupabase(shiftId, action, {
         id: currentUser.id,
@@ -624,11 +787,13 @@ export default function App() {
       });
     } catch (e) {
       console.error('Swap shift error:', e);
+      swapErr = e;
     }
     await Promise.all([
-      fetchShiftsData(currentMonthStr, currentUser),
+      fetchShiftsData(activePointShiftsMonth, currentUser),
       fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser),
     ]);
+    if (swapErr) throw swapErr;
   };
 
   // Personal rate settings save directly in Supabase
@@ -637,11 +802,17 @@ export default function App() {
     hourly_rate: number;
     shift_flat_rate: number;
     sales_percent: number;
+    shared_sales_percent?: number;
+    currency?: CurrencyCode;
+    language?: Language;
     role_title?: string;
     username?: string;
     password?: string;
   }) => {
     if (!currentUser) return;
+    if (settings.language) {
+      setLang(settings.language);
+    }
     const updatedUser = await updateRateSettingsInSupabase(currentUser.id, settings);
     setCurrentUser(updatedUser);
     const updatedAccounts = linkedAccounts.map((acc) =>
@@ -649,7 +820,7 @@ export default function App() {
     );
     setLinkedAccounts(updatedAccounts);
     await Promise.all([
-      fetchShiftsData(currentMonthStr, updatedUser),
+      fetchShiftsData(activePointShiftsMonth, updatedUser),
       fetchCalendarShiftsData(currentMonthStr, updatedAccounts, updatedUser),
     ]);
     if (updatedUser.workplace_code) {
@@ -670,10 +841,13 @@ export default function App() {
   };
 
   // Superadmin Action Handlers
-  const handleSuperadminLogin = () => {
+  const handleSuperadminLogin = (adminUser?: User) => {
     setIsSuperadmin(true);
     setIsSuperadminOverviewOpen(true);
     localStorage.setItem('chaspik_is_superadmin', 'true');
+    if (adminUser?.id) {
+      localStorage.setItem('chaspik_superadmin_user_id', adminUser.id);
+    }
     localStorage.setItem('chaspik_tg_id', 'superadmin');
   };
 
@@ -685,10 +859,10 @@ export default function App() {
     const superUser: User = {
       id: 'superadmin-' + point.id,
       tg_id: 'superadmin',
-      username: 'admin',
-      name: 'Суперадминистратор',
-      role: 'admin',
-      role_title: 'Суперадмин',
+      username: 'Admin',
+      name: t.auth.superadminTitle,
+      role: 'superadmin',
+      role_title: t.auth.superadminRole,
       workplace_id: point.id,
       workplace_code: point.code,
       workplace_name: point.name,
@@ -704,19 +878,37 @@ export default function App() {
 
     setCurrentUser(superUser);
     setIsSuperadminOverviewOpen(false);
-    fetchShiftsData(currentMonthStr, superUser);
+    fetchShiftsData(activePointShiftsMonth, superUser);
     fetchTeamMembers(point.code);
+  };
+
+  const handleSuperadminPointUpdated = (point: { id: string; code: string; name: string }) => {
+    if (currentUser?.is_superadmin && currentUser.workplace_id === point.id) {
+      localStorage.setItem('chaspik_superadmin_selected_point', JSON.stringify(point));
+      const updatedSuper: User = {
+        ...currentUser,
+        workplace_code: point.code,
+        workplace_name: point.name,
+      };
+      setCurrentUser(updatedSuper);
+      void Promise.all([
+        fetchShiftsData(activePointShiftsMonth, updatedSuper),
+        fetchTeamMembers(point.code),
+      ]);
+    }
   };
 
   const handleSuperadminLogout = () => {
     try {
       sessionStorage.setItem('chaspik_manual_logout', '1');
       localStorage.removeItem('chaspik_is_superadmin');
+      localStorage.removeItem('chaspik_superadmin_user_id');
       localStorage.removeItem('chaspik_superadmin_selected_point');
       localStorage.removeItem('chaspik_tg_id');
       localStorage.removeItem('chaspik_user');
       localStorage.removeItem('chaspik_active_user_id');
       localStorage.removeItem('point_id');
+      clearLegacyUserLocalCaches();
     } catch (e) {
       console.warn('Superadmin storage cleanup error:', e);
     }
@@ -727,8 +919,10 @@ export default function App() {
     setIsAddPointModalOpen(false);
     setActiveTgId('');
     setMyShifts([]);
+    setAllPointShifts([]);
     setPlannedShifts([]);
     setStats({ totalEarned: 0, totalHours: 0, shiftsCount: 0 });
+    setAllPointStats({ totalEarned: 0, totalHours: 0, shiftsCount: 0 });
     setPlanStats({ plannedTotalEarned: 0, plannedTotalHours: 0, plannedShiftsCount: 0 });
   };
 
@@ -746,6 +940,7 @@ export default function App() {
       localStorage.removeItem('chaspik_active_user_id');
       localStorage.removeItem('chaspik_saved_accounts');
       localStorage.removeItem('point_id');
+      clearLegacyUserLocalCaches();
     } catch (e) {
       console.warn('Storage clear notice:', e);
     }
@@ -754,6 +949,7 @@ export default function App() {
     setIsAddPointModalOpen(false);
     setActiveTgId('');
     setMyShifts([]);
+    setAllPointShifts([]);
     setAllMyShifts([]);
     setAllMyPlannedShifts([]);
     setMultiPointStats({ totalEarned: 0, totalHours: 0, shiftsCount: 0 });
@@ -761,6 +957,7 @@ export default function App() {
     setCalendarPointFilter('ALL');
     setPlannedShifts([]);
     setStats({ totalEarned: 0, totalHours: 0, shiftsCount: 0 });
+    setAllPointStats({ totalEarned: 0, totalHours: 0, shiftsCount: 0 });
     setPlanStats({ plannedTotalEarned: 0, plannedTotalHours: 0, plannedShiftsCount: 0 });
   };
 
@@ -781,6 +978,7 @@ export default function App() {
     const nextAccounts = isAddPointModalOpen ? mergeAccountsList(linkedAccounts, merged) : merged;
     setLinkedAccounts(nextAccounts);
     setCalendarPointFilter('ALL');
+    if (selected.user.language) applyProfileLanguageIfUnset(selected.user.language);
     setCurrentUser(selected.user);
     setIsAddPointModalOpen(false);
 
@@ -794,7 +992,7 @@ export default function App() {
       localStorage.setItem('point_id', String(selected.workplace.id));
     }
 
-    fetchShiftsData(currentMonthStr, selected.user);
+    fetchShiftsData(activePointShiftsMonth, selected.user);
     fetchCalendarShiftsData(currentMonthStr, nextAccounts, selected.user);
     if (selected.user.workplace_code) {
       fetchTeamMembers(selected.user.workplace_code);
@@ -804,10 +1002,13 @@ export default function App() {
   // Switch between linked points (Header dropdown or TeamScheduleTab selector)
   const handleSwitchPoint = (account: LinkedPointAccount) => {
     setMyShifts([]);
+    setAllPointShifts([]);
     setPlannedShifts([]);
     setStats({ totalEarned: 0, totalHours: 0, shiftsCount: 0 });
+    setAllPointStats({ totalEarned: 0, totalHours: 0, shiftsCount: 0 });
     setPlanStats({ plannedTotalEarned: 0, plannedTotalHours: 0, plannedShiftsCount: 0 });
 
+    if (account.user.language) applyProfileLanguageIfUnset(account.user.language);
     setCurrentUser(account.user);
     localStorage.setItem('chaspik_active_user_id', account.user.id);
     if (account.workplace?.id) {
@@ -818,7 +1019,7 @@ export default function App() {
       localStorage.setItem('chaspik_tg_id', idToStore);
     }
 
-    fetchShiftsData(currentMonthStr, account.user);
+    fetchShiftsData(activePointShiftsMonth, account.user);
     if (account.user.workplace_code) {
       fetchTeamMembers(account.user.workplace_code);
     }
@@ -860,20 +1061,31 @@ export default function App() {
     return (
       <div key="loading-screen" className="min-h-screen bg-gray-50 dark:bg-neutral-950 flex flex-col items-center justify-center p-4">
         <div className="w-10 h-10 border-4 border-teal-500 border-t-transparent rounded-full animate-spin mb-3" />
-        <span className="text-xs text-gray-400 font-semibold font-mono">Загрузка ЧасПик...</span>
+        <span className="text-xs text-gray-400 font-semibold font-mono">{t.header.loadingApp}</span>
       </div>
     );
   }
 
-  // 2. Superadmin Overview Screen (All Points list)
+  // 2. Superadmin Overview Screen (strictly accessible only when verified as Admin superadmin)
   if (isSuperadmin && (isSuperadminOverviewOpen || !currentUser?.workplace_code)) {
     return (
       <SuperadminPanel
         key="superadmin-panel-view"
         onSelectPoint={handleSuperadminSelectPoint}
+        onPointUpdated={handleSuperadminPointUpdated}
+        onUserUpdated={() => {
+          void refreshWorkspaceData();
+        }}
         onLogout={handleSuperadminLogout}
         currentPointCode={currentUser?.workplace_code}
-        onClose={currentUser?.workplace_code ? () => setIsSuperadminOverviewOpen(false) : undefined}
+        onClose={
+          currentUser?.workplace_code
+            ? () => {
+                setIsSuperadminOverviewOpen(false);
+                void refreshWorkspaceData();
+              }
+            : undefined
+        }
       />
     );
   }
@@ -893,17 +1105,23 @@ export default function App() {
   }
 
   const useMultiPointCalendar = !isSuperadmin && linkedAccounts.length > 0;
-  const visibleCalendarShifts = useMultiPointCalendar
+  const visibleCalendarShifts = isSuperadmin
+    ? allPointShifts
+    : useMultiPointCalendar
     ? calendarPointFilter === 'ALL'
       ? allMyShifts
       : allMyShifts.filter((s) => (s.workplace_code || s.workplace_id) === calendarPointFilter)
     : myShifts;
-  const visibleCalendarPlannedShifts = useMultiPointCalendar
+  const visibleCalendarPlannedShifts = isSuperadmin
+    ? plannedShifts
+    : useMultiPointCalendar
     ? calendarPointFilter === 'ALL'
       ? allMyPlannedShifts
       : allMyPlannedShifts.filter((ps) => (ps.workplace_code || ps.workplace_id) === calendarPointFilter)
     : plannedShifts;
-  const visibleCalendarStats = useMultiPointCalendar
+  const visibleCalendarStats = isSuperadmin
+    ? allPointStats
+    : useMultiPointCalendar
     ? calendarPointFilter === 'ALL'
       ? multiPointStats
       : statsByPoint[calendarPointFilter] || { totalEarned: 0, totalHours: 0, shiftsCount: 0 }
@@ -912,7 +1130,7 @@ export default function App() {
   const shiftsOnEditingDate = visibleCalendarShifts.filter((s) => s.date === editingDate);
   const editingShift =
     editingShiftItem ||
-    (linkedAccounts.length <= 1 ? shiftsOnEditingDate[0] : undefined);
+    (!isSuperadmin && linkedAccounts.length <= 1 ? shiftsOnEditingDate[0] : undefined);
 
   const shiftModalDefaultPointCode = (() => {
     if (editingShift?.workplace_code) return editingShift.workplace_code;
@@ -938,12 +1156,12 @@ export default function App() {
               <div className="flex items-center gap-2 min-w-0 max-w-full flex-wrap">
                 <span className="px-2 py-0.5 rounded-full bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 font-mono font-black text-[9px] uppercase tracking-wider flex items-center gap-1 shadow-sm flex-shrink-0">
                   <span>⚡</span>
-                  <span>СУПЕРАДМИН</span>
+                  <span>{t.header.superadminBadge}</span>
                 </span>
                 <div className="flex items-center gap-1.5 min-w-0 text-xs font-bold text-white truncate">
-                  <span className="text-purple-300/80 font-normal">Точка:</span>
+                  <span className="text-purple-300/80 font-normal">{t.dashboard.pointPrefix}</span>
                   <span className="font-extrabold truncate text-white">
-                    {currentUser.workplace_name || 'Заведение'}
+                    {currentUser.workplace_name || t.header.venueFallback}
                   </span>
                   {currentUser.workplace_code && (
                     <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-purple-900/60 text-purple-200 border border-purple-600/40 flex-shrink-0">
@@ -962,10 +1180,10 @@ export default function App() {
                     setIsSuperadminOverviewOpen(true);
                   }}
                   className="w-full sm:w-auto px-3.5 py-1.5 rounded-xl bg-purple-500/25 hover:bg-purple-500/40 active:scale-[0.98] border border-purple-400/35 text-white font-bold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm touch-manipulation select-none"
-                  title="Вернуться ко всем точкам"
+                  title={t.header.backToAllPointsTitle}
                 >
                   <ArrowLeft className="w-3.5 h-3.5 text-purple-300 flex-shrink-0" />
-                  <span>← К списку точек</span>
+                  <span>{t.header.backToPointsBtn.replace(/^←\s*/, '')}</span>
                 </button>
               </div>
             </div>
@@ -1018,6 +1236,7 @@ export default function App() {
                   currentUser={currentUser}
                   linkedAccounts={linkedAccounts}
                   selectedPointFilter={calendarPointFilter}
+                  isSuperadmin={isSuperadmin}
                   onSelectDate={(d) => setSelectedDate(d)}
                   onOpenShiftModal={handleOpenShiftModal}
                   onConfirmPlan={handleConfirmPlan}
@@ -1036,7 +1255,7 @@ export default function App() {
                   className="w-full py-3 px-4 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-950/50 active:scale-[0.99] text-rose-600 dark:text-rose-400 font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
                 >
                   <LogOut className="w-4 h-4" />
-                  <span>Выйти из профиля</span>
+                  <span>{t.common.logout}</span>
                 </button>
               </div>
             </div>
@@ -1062,6 +1281,7 @@ export default function App() {
               onResetPattern={handleResetPattern}
               onOpenReportModal={() => setReportModalOpen(true)}
               onUpdateWorkplaceScheduleMode={handleUpdateScheduleMode}
+              onViewingMonthChange={setTeamMonthStr}
             />
           )}
         </main>
@@ -1073,6 +1293,7 @@ export default function App() {
             onClick={() => {
               triggerHaptic('light');
               setActiveTab('wallet');
+              void refreshWorkspaceData();
             }}
             className={`flex flex-col items-center gap-1 py-1 transition-all ${
               activeTab === 'wallet'
@@ -1083,7 +1304,7 @@ export default function App() {
             <div className="relative">
               <CalendarDays className="w-5 h-5 stroke-[2.2]" />
             </div>
-            <span className="text-[11px] leading-tight">Календарь</span>
+            <span className="text-[11px] leading-tight">{t.common.calendarTab}</span>
           </button>
 
           {/* Tab 2: Команда и График (ПЛАН) */}
@@ -1091,6 +1312,7 @@ export default function App() {
             onClick={() => {
               triggerHaptic('light');
               setActiveTab('team');
+              void refreshWorkspaceData();
             }}
             className={`flex flex-col items-center gap-1 py-1 transition-all ${
               activeTab === 'team'
@@ -1105,7 +1327,7 @@ export default function App() {
                 <div className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-white dark:ring-neutral-900 animate-pulse" />
               )}
             </div>
-            <span className="text-[11px] leading-tight">Команда</span>
+            <span className="text-[11px] leading-tight">{t.common.teamTab}</span>
           </button>
         </nav>
 
@@ -1147,6 +1369,7 @@ export default function App() {
             onClose={() => setReportModalOpen(false)}
             month={currentMonthStr}
             tgId={currentUser.tg_id}
+            currency={currentUser.currency}
           />
         )}
 

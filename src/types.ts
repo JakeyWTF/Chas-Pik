@@ -1,3 +1,17 @@
+export type CurrencyCode =
+  | 'RUB'
+  | 'USD'
+  | 'VND'
+  | 'AMD'
+  | 'THB'
+  | 'RSD'
+  | 'ARS'
+  | 'GEL'
+  | 'BYN'
+  | 'KZT';
+
+export type Language = 'ru' | 'en';
+
 export type RateType = 'hourly' | 'percent' | 'fixed_shift' | 'combined';
 
 export type ScheduleMode = 'weekly' | 'fixed';
@@ -17,6 +31,8 @@ export interface User {
   name: string;
   role_title: string;
   role?: string;
+  currency?: CurrencyCode;
+  language?: Language;
   default_rate_type: RateType;
   payment_type?: RateType;
   hourly_rate: number;
@@ -26,10 +42,23 @@ export interface User {
   shared_sales_percent?: number; // % от общих показателей точки/заведения
   workplace_name?: string;
   workplace_code?: string;
+  raw_point_code?: string;
+  previous_usernames?: string[];
   schedule_mode?: ScheduleMode;
   fixed_pattern?: FixedPattern;
   created_at: string;
   is_superadmin?: boolean;
+}
+
+export interface PointOverview {
+  id: string;
+  raw_code?: string;
+  code: string;
+  name: string;
+  pin?: string;
+  created_at: string;
+  users_count: number;
+  shifts_count: number;
 }
 
 export interface LinkedPointAccount {
@@ -61,6 +90,7 @@ export interface Shift {
   workplace_id: string;
   workplace_code?: string;
   workplace_name?: string;
+  currency?: CurrencyCode;
   date: string; // YYYY-MM-DD
   is_day_off: number; // 0 or 1
   start_time: string; // "12:00"
@@ -95,6 +125,7 @@ export interface PlannedShift {
   workplace_id: string;
   workplace_code?: string;
   workplace_name?: string;
+  currency?: CurrencyCode;
   date: string; // YYYY-MM-DD
   is_day_off: number; // 0 or 1
   start_time: string; // "12:00"
@@ -115,6 +146,7 @@ export interface PlannedShift {
   planned_personal_sales?: number;
   planned_shared_sales?: number;
   schedule_type?: ScheduleMode;
+  is_confirmed_fact?: boolean;
   created_at: string;
   updated_at: string;
 }

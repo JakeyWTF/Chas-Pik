@@ -1,4 +1,5 @@
 import React from 'react';
+import { useLanguage } from '../contexts/LanguageContext';
 
 interface BrandLogoProps {
   showSubtitle?: boolean;
@@ -11,6 +12,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
   size = 'md',
   className = '',
 }) => {
+  const { t } = useLanguage();
   const iconSizes = {
     sm: 'w-7 h-7',
     md: 'w-9 h-9',
@@ -52,14 +54,14 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
         </svg>
       </div>
 
-      <div className="flex flex-col leading-tight">
+      <div className="flex flex-col leading-tight min-w-0">
         <div className={`font-extrabold tracking-tight ${textSizes[size]} flex items-baseline font-sans`}>
-          <span className="text-teal-500 dark:text-teal-400">Час</span>
-          <span className="text-orange-500 dark:text-orange-400">Пик</span>
+          <span className="text-teal-500 dark:text-teal-400">{t.brand.firstPart}</span>
+          <span className="text-orange-500 dark:text-orange-400">{t.brand.secondPart}</span>
         </div>
         {showSubtitle && (
           <span className="text-[10px] tracking-wider uppercase font-semibold text-gray-500 dark:text-gray-400">
-            Личный помощник & честный учет часов
+            {t.brand.subtitle}
           </span>
         )}
       </div>
