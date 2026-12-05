@@ -2,9 +2,9 @@ import React, { useState, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import {
   ChevronLeft, ChevronRight, FileText, Repeat, Handshake, AlertTriangle,
-  Calendar, Plus, Clock, Sparkles, Wand2, RefreshCw, Trash2, UserCheck, CheckCircle2, X, Check, FileSpreadsheet, Store, Copy
+  Calendar, Plus, Clock, Sparkles, Wand2, RefreshCw, Trash2, UserCheck, CheckCircle2, X, Check, FileSpreadsheet, Store, Copy, Undo2
 } from 'lucide-react';
-import { PlannedShift, User, ScheduleMode, PlanStats, FixedPattern, LinkedPointAccount } from '../types';
+import { PlannedShift, User, ScheduleMode, PlanStats, FixedPattern, LinkedPointAccount, RateType } from '../types';
 import { triggerHaptic } from '../lib/telegram';
 import { PlannedShiftModal } from './PlannedShiftModal';
 import { normalizeRateType } from '../services/supabaseService';
@@ -13,6 +13,29 @@ import { getCurrencySymbol } from '../lib/currency';
 import { useLanguage } from '../contexts/LanguageContext';
 import { pluralize } from '../lib/i18n';
 import confetti from 'canvas-confetti';
+
+export interface PlannedShiftSavePayload {
+  date: string;
+  target_user_id: string;
+  is_day_off: number;
+  start_time: string;
+  end_time: string;
+  comment?: string;
+  schedule_type?: ScheduleMode;
+  hourly_rate?: number;
+  shift_flat_rate?: number;
+  sales_percent?: number;
+  shared_sales_percent?: number;
+  rate_type?: RateType;
+  planned_earned?: number;
+}
+
+interface DraftPlannedEntry {
+  draftId: string;
+  replacesShiftId?: string;
+  payload: PlannedShiftSavePayload;
+  previewShift: PlannedShift;
+}
 
 interface TeamScheduleTabProps {
   plannedShifts: PlannedShift[];
@@ -27,21 +50,9 @@ interface TeamScheduleTabProps {
   onTakeSwap: (shiftId: string) => Promise<void>;
   onRequestSwap: (shiftId: string, note?: string) => Promise<void>;
   onCancelSwap: (shiftId: string) => Promise<void>;
-  onSavePlannedShift: (data: {
-    date: string;
-    target_user_id: string;
-    is_day_off: number;
-    start_time: string;
-    end_time: string;
-    comment?: string;
-    schedule_type?: ScheduleMode;
-    hourly_rate?: number;
-    shift_flat_rate?: number;
-    sales_percent?: number;
-    rate_type?: any;
-    planned_earned?: number;
-  }) => Promise<void>;
+  onSavePlannedShift: (data: PlannedShiftSavePayload) => Promise<void>;
   onDeletePlannedShift: (shiftId: string) => Promise<void>;
+  onCommitWeeklyDraft?: (changes: { additions: PlannedShiftSavePayload[]; deletions: string[] }) => Promise<void>;
   onGeneratePattern?: (data: {
     target_user_id: string;
     pattern: FixedPattern;
@@ -72,6 +83,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
   onCancelSwap,
   onSavePlannedShift,
   onDeletePlannedShift,
+  onCommitWeeklyDraft,
   onGeneratePattern,
   onResetPattern,
   onOpenReportModal,
@@ -114,6 +126,11 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
 
   // Swapping loading state
   const [isSwapping, setIsSwapping] = useState<string | null>(null);
+
+  // Weekly draft state (local until "Save & approve weekly schedule" is pressed)
+  const [draftAdditions, setDraftAdditions] = useState<DraftPlannedEntry[]>([]);
+  const [draftDeletedIds, setDraftDeletedIds] = useState<string[]>([]);
+  const [isCommittingWeekly, setIsCommittingWeekly] = useState(false);
 
   // Helper to determine if a planned shift belongs to current user
   const isUserOwnShift = (shift: PlannedShift, user: User | null): boolean => {
@@ -195,9 +212,11 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
     }
   }, [currentUser?.schedule_mode]);
 
-  // Sync pattern generator user & close day drawer when switching active point
+  // Sync pattern generator user, clear unsaved draft & close day drawer when switching active point
   useEffect(() => {
     setSelectedMonthDate(null);
+    setDraftAdditions([]);
+    setDraftDeletedIds([]);
     const hasCurrentInTeam = Boolean(currentUser?.id && teamMembers.some((m) => m.id === currentUser.id));
     if (hasCurrentInTeam && currentUser?.id) {
       setPatternUserId(currentUser.id);
@@ -253,9 +272,18 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
     }
   }, [activeViewingMonthStr, onViewingMonthChange]);
 
-  // Show ALL point shifts (both weekly planned and fixed/actual shifts) across all employees of the point
-  const activeWeeklyShifts = plannedShifts;
+  // Show ALL point shifts across all employees of the point, merging weekly draft edits/deletions
+  const draftDeletedSet = new Set(draftDeletedIds);
+  const replacedShiftIdsSet = new Set(
+    draftAdditions.map((d) => d.replacesShiftId).filter((id): id is string => Boolean(id))
+  );
+
+  const activeWeeklyShifts: PlannedShift[] = [
+    ...plannedShifts.filter((ps) => !draftDeletedSet.has(ps.id) && !replacedShiftIdsSet.has(ps.id)),
+    ...draftAdditions.map((d) => d.previewShift).filter((ps) => !ps.is_day_off),
+  ];
   const activeFixedShifts = plannedShifts;
+  const hasWeeklyDraftChanges = draftAdditions.length > 0 || draftDeletedIds.length > 0;
 
   // Calculate planned earnings for active user on viewing week (Weekly View)
   const viewingWeekDates = new Set(weekDays.map((w) => w.dateStr));
@@ -405,22 +433,245 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
     setModalOpen(true);
   };
 
-  const handleSaveModalShift = async (data: any) => {
+  const computeDurationHours = (start: string, end: string): number => {
+    const [sH = 0, sM = 0] = (start || '12:00').split(':').map(Number);
+    const [eH = 0, eM = 0] = (end || '00:00').split(':').map(Number);
+    const startMin = sH * 60 + sM;
+    let endMin = eH * 60 + eM;
+    if (endMin <= startMin) endMin += 24 * 60;
+    return Number(((endMin - startMin) / 60).toFixed(2));
+  };
+
+  const handleMarkOrRemoveWeeklyShift = (shiftId: string) => {
+    triggerHaptic('warning');
+    if (shiftId.startsWith('draft-')) {
+      const targetDraft = draftAdditions.find((d) => d.draftId === shiftId);
+      setDraftAdditions((prev) => prev.filter((d) => d.draftId !== shiftId));
+      if (targetDraft?.replacesShiftId) {
+        const origId = targetDraft.replacesShiftId;
+        setDraftDeletedIds((prev) => (prev.includes(origId) ? prev : [...prev, origId]));
+      }
+      return;
+    }
+    setDraftDeletedIds((prev) => (prev.includes(shiftId) ? prev : [...prev, shiftId]));
+  };
+
+  const handleUndoDeleteWeeklyShift = (shiftId: string) => {
+    triggerHaptic('light');
+    setDraftDeletedIds((prev) => prev.filter((id) => id !== shiftId));
+  };
+
+  const handleRevertDraftEdit = (draftId: string) => {
+    triggerHaptic('light');
+    setDraftAdditions((prev) => prev.filter((d) => d.draftId !== draftId));
+  };
+
+  const handleDiscardAllWeeklyDraft = () => {
+    triggerHaptic('light');
+    setDraftAdditions([]);
+    setDraftDeletedIds([]);
+  };
+
+  const handleSaveModalShift = async (data: PlannedShiftSavePayload) => {
+    if (scheduleMode === 'weekly') {
+      const targetMember =
+        teamMembers.find((m) => m.id === data.target_user_id || m.username === data.target_user_id) ||
+        (currentUser && (currentUser.id === data.target_user_id || currentUser.username === data.target_user_id)
+          ? currentUser
+          : undefined);
+
+      const matchesTargetMember = (ps: PlannedShift): boolean => {
+        if (ps.user_id === data.target_user_id) return true;
+        if (targetMember) {
+          if (ps.user_id === targetMember.id || ps.user_id === targetMember.username) return true;
+          if (targetMember.username && ps.user_name?.toLowerCase() === targetMember.username.toLowerCase()) return true;
+          if (targetMember.name && ps.user_name?.toLowerCase() === targetMember.name.toLowerCase()) return true;
+        }
+        return false;
+      };
+
+      if (data.is_day_off === 1) {
+        // Remove any unsaved draft for this shift/user+date and mark matching DB shift for deletion
+        setDraftAdditions((prev) =>
+          prev.filter(
+            (d) =>
+              d.draftId !== selectedShiftForModal?.id &&
+              !(d.previewShift.date === data.date && matchesTargetMember(d.previewShift))
+          )
+        );
+        const matchingDb =
+          (selectedShiftForModal && !selectedShiftForModal.id.startsWith('draft-')
+            ? plannedShifts.find((ps) => ps.id === selectedShiftForModal.id)
+            : undefined) ||
+          plannedShifts.find((ps) => ps.date === data.date && matchesTargetMember(ps));
+        if (matchingDb) {
+          setDraftDeletedIds((prev) => (prev.includes(matchingDb.id) ? prev : [...prev, matchingDb.id]));
+        }
+        return;
+      }
+
+      const existingDraftFromSelection = selectedShiftForModal?.id.startsWith('draft-')
+        ? draftAdditions.find((d) => d.draftId === selectedShiftForModal.id)
+        : undefined;
+      const existingDraftSameSlot = draftAdditions.find(
+        (d) => d.previewShift.date === data.date && matchesTargetMember(d.previewShift)
+      );
+      const targetDraftToUpdate = existingDraftFromSelection || existingDraftSameSlot;
+
+      const selectedDbShift =
+        selectedShiftForModal && !selectedShiftForModal.id.startsWith('draft-')
+          ? plannedShifts.find((ps) => ps.id === selectedShiftForModal.id)
+          : undefined;
+      const sameSlotDbShift = plannedShifts.find(
+        (ps) => ps.date === data.date && matchesTargetMember(ps)
+      );
+
+      const replacesShiftId =
+        targetDraftToUpdate?.replacesShiftId ||
+        selectedDbShift?.id ||
+        sameSlotDbShift?.id;
+
+      const draftId =
+        targetDraftToUpdate?.draftId ||
+        `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      const hoursWorked = computeDurationHours(data.start_time, data.end_time);
+      const resolvedRateType = data.rate_type || targetMember?.default_rate_type || 'hourly';
+      const resolvedHourly = data.hourly_rate ?? targetMember?.hourly_rate ?? currentUser?.hourly_rate ?? 350;
+      const resolvedFlat = data.shift_flat_rate ?? targetMember?.shift_flat_rate ?? 0;
+      const resolvedSalesPct = data.sales_percent ?? targetMember?.sales_percent ?? 0;
+      const resolvedSharedPct = data.shared_sales_percent ?? targetMember?.shared_sales_percent ?? 0;
+
+      const previewShift: PlannedShift = {
+        id: draftId,
+        user_id: targetMember?.id || data.target_user_id,
+        workplace_id: currentUser?.workplace_id || currentUser?.workplace_code || '',
+        workplace_code: currentUser?.workplace_code,
+        workplace_name: currentUser?.workplace_name,
+        currency: targetMember?.currency || currentUser?.currency,
+        date: data.date,
+        is_day_off: 0,
+        start_time: data.start_time || '12:00',
+        end_time: data.end_time || '00:00',
+        hours_worked: hoursWorked,
+        planned_earned: data.planned_earned ?? Math.round(hoursWorked * resolvedHourly),
+        swap_status: 'none',
+        comment: data.comment,
+        user_name: targetMember?.name || targetMember?.username || t.common.employee,
+        role_title: targetMember?.role_title || t.teamSchedule.shiftFallback,
+        default_rate_type: resolvedRateType,
+        rate_type: resolvedRateType,
+        hourly_rate: resolvedHourly,
+        shift_flat_rate: resolvedFlat,
+        sales_percent: resolvedSalesPct,
+        shared_sales_percent: resolvedSharedPct,
+        schedule_type: 'weekly',
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+
+      const nextEntry: DraftPlannedEntry = {
+        draftId,
+        replacesShiftId,
+        payload: { ...data, schedule_type: 'weekly' },
+        previewShift,
+      };
+
+      if (replacesShiftId) {
+        setDraftDeletedIds((prev) => prev.filter((id) => id !== replacesShiftId));
+      }
+
+      setDraftAdditions((prev) => {
+        const filtered = prev.filter(
+          (d) =>
+            d.draftId !== draftId &&
+            !(replacesShiftId && d.replacesShiftId === replacesShiftId)
+        );
+        return [...filtered, nextEntry];
+      });
+      return;
+    }
+
     await onSavePlannedShift({
       ...data,
       schedule_type: scheduleMode,
     });
   };
 
-  const handleApproveWeeklySchedule = () => {
-    triggerHaptic('success');
-    confetti({
-      particleCount: 50,
-      spread: 90,
-      origin: { y: 0.6 },
-    });
-    setApprovedToast(true);
-    setTimeout(() => setApprovedToast(false), 3500);
+  const handleModalDeleteShift = async (shiftId: string) => {
+    if (scheduleMode === 'weekly') {
+      handleMarkOrRemoveWeeklyShift(shiftId);
+      return;
+    }
+    await onDeletePlannedShift(shiftId);
+  };
+
+  const handleApproveWeeklySchedule = async () => {
+    if (!hasWeeklyDraftChanges) {
+      triggerHaptic('success');
+      confetti({
+        particleCount: 50,
+        spread: 90,
+        origin: { y: 0.6 },
+      });
+      setApprovedToast(true);
+      setTimeout(() => setApprovedToast(false), 3500);
+      return;
+    }
+
+    try {
+      setIsCommittingWeekly(true);
+      triggerHaptic('medium');
+
+      const deletionsSet = new Set<string>(draftDeletedIds);
+      draftAdditions.forEach((entry) => {
+        if (!entry.replacesShiftId) return;
+        const origDb = plannedShifts.find((ps) => ps.id === entry.replacesShiftId);
+        if (!origDb) return;
+        const targetMem = teamMembers.find(
+          (m) => m.id === entry.payload.target_user_id || m.username === entry.payload.target_user_id
+        );
+        const sameEmployee =
+          origDb.user_id === entry.payload.target_user_id ||
+          (targetMem && (origDb.user_id === targetMem.id || origDb.user_id === targetMem.username));
+        const sameDate = origDb.date === entry.payload.date;
+        if (origDb.is_confirmed_fact || !sameEmployee || !sameDate) {
+          deletionsSet.add(entry.replacesShiftId);
+        }
+      });
+
+      const deletions = Array.from(deletionsSet);
+      const additions = draftAdditions.map((d) => d.payload);
+
+      if (onCommitWeeklyDraft) {
+        await onCommitWeeklyDraft({ additions, deletions });
+      } else {
+        for (const delId of deletions) {
+          await onDeletePlannedShift(delId);
+        }
+        for (const addPayload of additions) {
+          await onSavePlannedShift(addPayload);
+        }
+      }
+
+      setDraftAdditions([]);
+      setDraftDeletedIds([]);
+      triggerHaptic('success');
+      confetti({
+        particleCount: 50,
+        spread: 90,
+        origin: { y: 0.6 },
+      });
+      setApprovedToast(true);
+      setTimeout(() => setApprovedToast(false), 3500);
+    } catch (err: any) {
+      console.error('Commit weekly draft error:', err);
+      triggerHaptic('error');
+      setSwapToastMessage(err?.message || t.teamSchedule.weeklyCommitErrorToast);
+      setTimeout(() => setSwapToastMessage(null), 5000);
+    } finally {
+      setIsCommittingWeekly(false);
+    }
   };
 
   const handleExportTeamSchedule = (exportFormat: 'excel' | 'csv' = 'excel') => {
@@ -440,12 +691,12 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
       periodLabel = `${startStr} – ${endStr} (${t.teamSchedule.exportPeriodWeekTag})`;
 
       const viewingDates = new Set(weekDays.map((w) => w.dateStr));
-      targetShifts = plannedShifts.filter(
+      targetShifts = activeWeeklyShifts.filter(
         (s) => viewingDates.has(s.date) && !s.is_day_off
       );
     } else {
       periodLabel = `${t.dates.monthsNominative[monthDate.getMonth()]} ${monthDate.getFullYear()} (${t.teamSchedule.exportPeriodMonthTag})`;
-      targetShifts = plannedShifts.filter(
+      targetShifts = activeFixedShifts.filter(
         (s) => s.date.startsWith(currentMonthStr) && !s.is_day_off
       );
     }
@@ -984,11 +1235,34 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
           {/* Day Cards list */}
           <div className="space-y-3">
             {weekDays.map((day) => {
-              const dayPlannedShifts = activeWeeklyShifts.filter(
-                (s) => s.date === day.dateStr && !s.is_day_off
-              );
-              const hasSwapSeeking = dayPlannedShifts.some((s) => s.swap_status === 'seeking_swap');
-              const isCurrentUserWorking = dayPlannedShifts.some((s) => isUserOwnShift(s, currentUser));
+              type WeeklyCardItem = {
+                shift: PlannedShift;
+                draftStatus: 'clean' | 'new' | 'edited' | 'pending_delete';
+                draftId?: string;
+              };
+
+              const dayCardItems: WeeklyCardItem[] = [];
+              plannedShifts.forEach((ps) => {
+                if (ps.date !== day.dateStr || ps.is_day_off) return;
+                if (replacedShiftIdsSet.has(ps.id)) return;
+                dayCardItems.push({
+                  shift: ps,
+                  draftStatus: draftDeletedSet.has(ps.id) ? 'pending_delete' : 'clean',
+                });
+              });
+
+              draftAdditions.forEach((entry) => {
+                if (entry.previewShift.date !== day.dateStr || entry.previewShift.is_day_off) return;
+                dayCardItems.push({
+                  shift: entry.previewShift,
+                  draftStatus: entry.replacesShiftId ? 'edited' : 'new',
+                  draftId: entry.draftId,
+                });
+              });
+
+              const activeItems = dayCardItems.filter((item) => item.draftStatus !== 'pending_delete');
+              const hasSwapSeeking = activeItems.some((item) => item.shift.swap_status === 'seeking_swap');
+              const isCurrentUserWorking = activeItems.some((item) => isUserOwnShift(item.shift, currentUser));
 
               return (
                 <div
@@ -1020,49 +1294,120 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                     </button>
                   </div>
 
-                  {dayPlannedShifts.length > 0 ? (
+                  {dayCardItems.length > 0 ? (
                     <div className="space-y-2">
-                      {dayPlannedShifts.map((shift) => {
+                      {dayCardItems.map(({ shift, draftStatus, draftId }) => {
                         const isOwn = isUserOwnShift(shift, currentUser);
                         const isSwap = shift.swap_status === 'seeking_swap';
+                        const isPendingDelete = draftStatus === 'pending_delete';
+                        const isDraftItem = draftStatus === 'new' || draftStatus === 'edited';
 
                         return (
                           <div
                             key={shift.id}
-                            className={`p-2.5 rounded-xl transition cursor-pointer ${
-                              isSwap
-                                ? 'bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/60'
+                            className={`p-2.5 rounded-xl transition ${
+                              isPendingDelete
+                                ? 'bg-rose-50/70 dark:bg-rose-950/30 border border-dashed border-rose-300 dark:border-rose-700/70 opacity-75'
+                                : isDraftItem
+                                ? 'bg-indigo-50/80 dark:bg-indigo-950/30 border border-dashed border-indigo-300 dark:border-indigo-700/70 cursor-pointer'
+                                : isSwap
+                                ? 'bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/60 cursor-pointer'
                                 : isOwn
-                                ? 'bg-blue-50/70 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800/40'
-                                : 'bg-gray-50 dark:bg-neutral-800/50'
+                                ? 'bg-blue-50/70 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800/40 cursor-pointer'
+                                : 'bg-gray-50 dark:bg-neutral-800/50 cursor-pointer'
                             }`}
-                            onClick={() => handleOpenAddModal(day.dateStr, shift)}
+                            onClick={() => {
+                              if (isPendingDelete) return;
+                              handleOpenAddModal(day.dateStr, shift);
+                            }}
                           >
-                            <div className="flex items-center justify-between text-xs">
-                              <div className="flex items-center gap-2">
-                                <span className="text-base">👤</span>
-                                <div>
-                                  <span className="font-bold text-gray-900 dark:text-gray-100">
-                                    {shift.user_name || t.common.employee}
-                                  </span>
-                                  <span className="text-gray-400 ml-1">
-                                    ({shift.role_title || t.teamSchedule.shiftFallback}):
-                                  </span>
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-base flex-shrink-0">👤</span>
+                                <div className="min-w-0">
+                                  <div className={`flex items-center gap-1 flex-wrap ${isPendingDelete ? 'line-through text-gray-500 dark:text-gray-400' : ''}`}>
+                                    <span className="font-bold text-gray-900 dark:text-gray-100 truncate">
+                                      {shift.user_name || t.common.employee}
+                                    </span>
+                                    <span className="text-gray-400">
+                                      ({shift.role_title || t.teamSchedule.shiftFallback})
+                                    </span>
+                                  </div>
+                                  {draftStatus !== 'clean' && (
+                                    <div className="flex items-center gap-2 mt-0.5 text-[11px] font-semibold">
+                                      <span
+                                        className={
+                                          isPendingDelete
+                                            ? 'text-rose-600 dark:text-rose-400'
+                                            : 'text-indigo-600 dark:text-indigo-400'
+                                        }
+                                      >
+                                        {draftStatus === 'pending_delete'
+                                          ? t.teamSchedule.draftDeleteBadge
+                                          : draftStatus === 'edited'
+                                          ? t.teamSchedule.draftEditedBadge
+                                          : t.teamSchedule.draftNewBadge}
+                                      </span>
+                                      {draftStatus === 'edited' && draftId && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleRevertDraftEdit(draftId);
+                                          }}
+                                          className="text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 underline cursor-pointer"
+                                        >
+                                          {t.teamSchedule.undoActionBtn}
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
                               </div>
 
-                              <div className="text-right">
-                                <span className="font-mono text-gray-700 dark:text-gray-300 font-semibold block">
-                                  {shift.start_time} – {shift.end_time}
-                                </span>
-                                <span className="text-[10px] text-blue-600 dark:text-blue-400 font-mono">
-                                  ~ {getShiftEarned(shift).toLocaleString(locale)}{' '}
-                                  {getCurrencySymbol(shift.currency || teamMembers.find((m) => m.id === shift.user_id)?.currency || currentUser?.currency)}
-                                </span>
+                              <div className="flex items-center gap-1.5 flex-shrink-0">
+                                <div className={`text-right ${isPendingDelete ? 'line-through opacity-70' : ''}`}>
+                                  <span className="font-mono text-gray-700 dark:text-gray-300 font-semibold block">
+                                    {shift.start_time} – {shift.end_time}
+                                  </span>
+                                  <span className="text-[10px] text-blue-600 dark:text-blue-400 font-mono">
+                                    ~ {getShiftEarned(shift).toLocaleString(locale)}{' '}
+                                    {getCurrencySymbol(shift.currency || teamMembers.find((m) => m.id === shift.user_id)?.currency || currentUser?.currency)}
+                                  </span>
+                                </div>
+
+                                {isPendingDelete ? (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleUndoDeleteWeeklyShift(shift.id);
+                                    }}
+                                    className="px-2 py-1.5 rounded-lg bg-rose-100 dark:bg-rose-900/50 hover:bg-rose-200 dark:hover:bg-rose-900/80 text-rose-700 dark:text-rose-200 text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                                    title={t.teamSchedule.undoActionBtn}
+                                    aria-label={t.teamSchedule.undoActionBtn}
+                                  >
+                                    <Undo2 className="w-3.5 h-3.5" />
+                                    <span>{t.teamSchedule.undoActionBtn}</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleMarkOrRemoveWeeklyShift(shift.id);
+                                    }}
+                                    className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 active:scale-95 transition cursor-pointer"
+                                    title={t.teamSchedule.removeCardTitle}
+                                    aria-label={t.teamSchedule.removeCardTitle}
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                )}
                               </div>
                             </div>
 
-                            {isSwap && (
+                            {!isPendingDelete && draftStatus === 'clean' && isSwap && (
                               <div
                                 className="mt-2.5 pt-2 border-t border-amber-200 dark:border-amber-800/60"
                                 onClick={(e) => e.stopPropagation()}
@@ -1108,7 +1453,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                               </div>
                             )}
 
-                            {isOwn && !isSwap && (
+                            {!isPendingDelete && draftStatus === 'clean' && isOwn && !isSwap && (
                               <div
                                 className="mt-2 pt-1 flex justify-end"
                                 onClick={(e) => e.stopPropagation()}
@@ -1141,14 +1486,43 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
             })}
           </div>
 
-          {/* Prominent Approve / Save Weekly Schedule Button */}
+          {/* Draft summary notice + Prominent Approve / Save Weekly Schedule Button */}
           <div className="pt-2 space-y-2">
+            {hasWeeklyDraftChanges && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-indigo-50/90 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 flex items-center justify-between gap-2 text-xs">
+                <div className="text-indigo-900 dark:text-indigo-200 font-semibold leading-snug">
+                  <span>{t.teamSchedule.draftBannerPrefix} </span>
+                  {draftAdditions.length > 0 && (
+                    <span className="font-mono">
+                      {t.teamSchedule.draftAddedCountPrefix} {draftAdditions.length}
+                    </span>
+                  )}
+                  {draftAdditions.length > 0 && draftDeletedIds.length > 0 && <span> · </span>}
+                  {draftDeletedIds.length > 0 && (
+                    <span className="font-mono text-rose-600 dark:text-rose-400">
+                      {t.teamSchedule.draftDeletedCountPrefix} {draftDeletedIds.length}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDiscardAllWeeklyDraft}
+                  disabled={isCommittingWeekly}
+                  className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 hover:underline flex-shrink-0 cursor-pointer"
+                >
+                  {t.teamSchedule.discardDraftBtn}
+                </button>
+              </div>
+            )}
+
             <button
+              type="button"
               onClick={handleApproveWeeklySchedule}
-              className="w-full py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 transition cursor-pointer"
+              disabled={isCommittingWeekly}
+              className="w-full py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] disabled:opacity-60 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 transition cursor-pointer"
             >
               <Check className="w-5 h-5" />
-              <span>{t.teamSchedule.approveWeeklyBtn}</span>
+              <span>{isCommittingWeekly ? t.teamSchedule.savingWeeklyBtn : t.teamSchedule.approveWeeklyBtn}</span>
             </button>
           </div>
         </div>
@@ -1683,7 +2057,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
             setSelectedUserIdForModal(undefined);
           }}
           onSave={handleSaveModalShift}
-          onDelete={onDeletePlannedShift}
+          onDelete={handleModalDeleteShift}
         />
       )}
     </div>

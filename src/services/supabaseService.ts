@@ -3196,6 +3196,25 @@ export async function saveActualShiftToSupabase(params: {
  * Delete a shift from Supabase shifts table
  */
 export async function deleteShiftInSupabase(shiftId: string): Promise<void> {
+  if (!shiftId || shiftId.startsWith('draft-') || shiftId.startsWith('dayoff-') || !isValidUuid(shiftId)) {
+    return;
+  }
+
+  const { data: existing, error: checkErr } = await supabase
+    .from('shifts')
+    .select('id')
+    .eq('id', shiftId)
+    .maybeSingle();
+
+  if (checkErr) {
+    throw new Error(formatSupabaseWriteError(getTranslations().errors.dbReadError, checkErr, undefined, 'shifts'));
+  }
+
+  // Row was already removed from Supabase (safe for draft retries)
+  if (!existing) {
+    return;
+  }
+
   const { data: deletedRows, error } = await supabase
     .from('shifts')
     .delete()

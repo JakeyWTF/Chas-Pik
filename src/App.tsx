@@ -9,7 +9,7 @@ import { StartScreen } from './components/StartScreen';
 import { FinancialDashboard } from './components/FinancialDashboard';
 import { CalendarMonth } from './components/CalendarMonth';
 import { ShiftModal } from './components/ShiftModal';
-import { TeamScheduleTab } from './components/TeamScheduleTab';
+import { TeamScheduleTab, PlannedShiftSavePayload } from './components/TeamScheduleTab';
 import { RateSettingsModal } from './components/RateSettingsModal';
 import { ExportSummaryModal } from './components/ExportSummaryModal';
 import { SuperadminPanel } from './components/SuperadminPanel';
@@ -623,27 +623,19 @@ export default function App() {
   };
 
   // Save planned shift handler (ПЛАН) directly in Supabase
-  const handleSavePlannedShift = async (planData: {
-    date: string;
-    target_user_id: string;
-    is_day_off: number;
-    start_time: string;
-    end_time: string;
-    comment?: string;
-    schedule_type?: ScheduleMode;
-    hourly_rate?: number;
-    shift_flat_rate?: number;
-    sales_percent?: number;
-    rate_type?: RateType;
-    planned_earned?: number;
-  }) => {
+  const handleSavePlannedShift = async (planData: PlannedShiftSavePayload) => {
     if (!currentUser?.workplace_code) return;
-    const targetMember = teamMembers.find((m) => m.id === planData.target_user_id) || currentUser;
+    const targetMember =
+      teamMembers.find(
+        (m) => m.id === planData.target_user_id || m.username === planData.target_user_id
+      ) || currentUser;
     const targetUsername = targetMember.username || targetMember.name;
     const targetRate = planData.hourly_rate ?? targetMember.hourly_rate ?? currentUser.hourly_rate ?? 350;
     const targetFlatRate = planData.shift_flat_rate ?? targetMember.shift_flat_rate ?? 0;
     const targetRateType = planData.rate_type ?? targetMember.default_rate_type ?? 'hourly';
     const targetSalesPercent = planData.sales_percent ?? targetMember.sales_percent ?? 0;
+    const targetSharedSalesPercent =
+      planData.shared_sales_percent ?? targetMember.shared_sales_percent ?? 0;
 
     const saved = await savePlannedShiftToSupabase({
       point_code: currentUser.workplace_code,
@@ -655,6 +647,7 @@ export default function App() {
       hourly_rate: targetRate,
       shift_flat_rate: targetFlatRate,
       sales_percent: targetSalesPercent,
+      shared_sales_percent: targetSharedSalesPercent,
       rate_type: targetRateType,
       planned_earned: planData.planned_earned,
       schedule_type: planData.schedule_type || 'weekly',
@@ -682,6 +675,57 @@ export default function App() {
       fetchShiftsData(activePointShiftsMonth, currentUser),
       fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser),
     ]);
+  };
+
+  // Commit weekly schedule draft changes (deletions + additions) directly to Supabase
+  const handleCommitWeeklyDraft = async (changes: {
+    additions: PlannedShiftSavePayload[];
+    deletions: string[];
+  }) => {
+    if (!currentUser?.workplace_code) return;
+
+    try {
+      for (const shiftId of changes.deletions) {
+        await deleteShiftInSupabase(shiftId);
+      }
+
+      for (const planData of changes.additions) {
+        const targetMember =
+          teamMembers.find(
+            (m) => m.id === planData.target_user_id || m.username === planData.target_user_id
+          ) || currentUser;
+        const targetUsername = targetMember.username || targetMember.name;
+        const targetRate = planData.hourly_rate ?? targetMember.hourly_rate ?? currentUser.hourly_rate ?? 350;
+        const targetFlatRate = planData.shift_flat_rate ?? targetMember.shift_flat_rate ?? 0;
+        const targetRateType = planData.rate_type ?? targetMember.default_rate_type ?? 'hourly';
+        const targetSalesPercent = planData.sales_percent ?? targetMember.sales_percent ?? 0;
+        const targetSharedSalesPercent =
+          planData.shared_sales_percent ?? targetMember.shared_sales_percent ?? 0;
+
+        await savePlannedShiftToSupabase({
+          point_code: currentUser.workplace_code,
+          user_id: targetMember.id,
+          username: targetUsername,
+          date: planData.date,
+          start_time: planData.start_time || '12:00',
+          end_time: planData.end_time || '00:00',
+          hourly_rate: targetRate,
+          shift_flat_rate: targetFlatRate,
+          sales_percent: targetSalesPercent,
+          shared_sales_percent: targetSharedSalesPercent,
+          rate_type: targetRateType,
+          planned_earned: planData.planned_earned,
+          schedule_type: planData.schedule_type || 'weekly',
+          is_day_off: planData.is_day_off,
+          comment: planData.comment,
+        });
+      }
+    } finally {
+      await Promise.all([
+        fetchShiftsData(activePointShiftsMonth, currentUser),
+        fetchCalendarShiftsData(currentMonthStr, linkedAccounts, currentUser),
+      ]);
+    }
   };
 
   // Generate cyclic pattern shifts handler (2/2, 3/3, 5/2) directly in Supabase
@@ -1277,6 +1321,7 @@ export default function App() {
               onCancelSwap={(shiftId) => handleSwapAction(shiftId, 'cancel')}
               onSavePlannedShift={handleSavePlannedShift}
               onDeletePlannedShift={handleDeletePlannedShift}
+              onCommitWeeklyDraft={handleCommitWeeklyDraft}
               onGeneratePattern={handleGeneratePattern}
               onResetPattern={handleResetPattern}
               onOpenReportModal={() => setReportModalOpen(true)}
