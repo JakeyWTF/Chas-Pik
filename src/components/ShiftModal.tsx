@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, ChevronDown, ChevronUp, Plus, Minus, DollarSign, Repeat, Trash2, CheckCircle2, Percent, Sparkles, Building2 } from 'lucide-react';
+import { X, ChevronDown, ChevronUp, Plus, Minus, DollarSign, Repeat, Trash2, CheckCircle2, Percent, Sparkles, Building2, User as UserIcon, Calendar } from 'lucide-react';
 import { Shift, RateType, User, LinkedPointAccount, PlannedShift } from '../types';
 import { triggerHaptic } from '../lib/telegram';
 import confetti from 'canvas-confetti';
@@ -14,6 +14,10 @@ interface ShiftModalProps {
   existingShift?: Shift;
   prefillFromPlan?: PlannedShift;
   currentUser: User | null;
+  teamMembers?: User[];
+  isSuperadmin?: boolean;
+  initialUserId?: string;
+  allowDateChange?: boolean;
   linkedAccounts?: LinkedPointAccount[];
   defaultPointCode?: string;
   onClose: () => void;
@@ -28,6 +32,10 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
   existingShift,
   prefillFromPlan,
   currentUser,
+  teamMembers = [],
+  isSuperadmin = false,
+  initialUserId,
+  allowDateChange = false,
   linkedAccounts = [],
   defaultPointCode,
   onClose,
@@ -36,6 +44,30 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
   onSwapAction,
 }) => {
   const { lang, locale, t } = useLanguage();
+  const selectableMembers = teamMembers.filter(
+    (m) => !m.is_superadmin && m.username?.toLowerCase() !== 'admin'
+  );
+
+  const findMemberMatch = (uid?: string, uname?: string): User | undefined => {
+    if (!selectableMembers.length) return undefined;
+    if (uid) {
+      const byId = selectableMembers.find(
+        (m) => m.id === uid || (m.username && m.username.toLowerCase() === uid.toLowerCase())
+      );
+      if (byId) return byId;
+    }
+    if (uname) {
+      const lower = uname.toLowerCase();
+      const byName = selectableMembers.find(
+        (m) =>
+          (m.username && m.username.toLowerCase() === lower) ||
+          (m.name && m.name.toLowerCase() === lower)
+      );
+      if (byName) return byName;
+    }
+    return undefined;
+  };
+
   const initialPointCode =
     existingShift?.workplace_code ||
     existingShift?.workplace_id ||
@@ -45,10 +77,31 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
     currentUser?.workplace_code ||
     '';
 
+  const initialMatchedMember = existingShift
+    ? findMemberMatch(existingShift.user_id, existingShift.user_name)
+    : prefillFromPlan
+    ? findMemberMatch(prefillFromPlan.user_id, prefillFromPlan.user_name)
+    : initialUserId
+    ? findMemberMatch(initialUserId)
+    : isSuperadmin
+    ? selectableMembers[0]
+    : undefined;
+
+  const [activeDateStr, setActiveDateStr] = useState<string>(dateStr);
   const [selectedPointCode, setSelectedPointCode] = useState<string>(initialPointCode);
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>(
+    initialMatchedMember?.id || existingShift?.user_id || ''
+  );
+
   const selectedAccount = linkedAccounts.find((a) => a.workplace.code === selectedPointCode);
-  const effectiveUser = selectedAccount?.user || currentUser;
-  const activeCurrency = getCurrencyCode(existingShift?.currency || effectiveUser?.currency);
+  const selectedEmployee = selectableMembers.find((m) => m.id === selectedEmployeeId);
+  const effectiveUser =
+    isSuperadmin && selectedEmployee ? selectedEmployee : selectedAccount?.user || currentUser;
+  const activeCurrency = getCurrencyCode(
+    isSuperadmin && selectedEmployee
+      ? selectedEmployee.currency
+      : existingShift?.currency || effectiveUser?.currency
+  );
   const currencySymbol = getCurrencySymbol(activeCurrency);
 
   const [isDayOff, setIsDayOff] = useState(existingShift?.is_day_off === 1 || false);
@@ -81,9 +134,10 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
 
-  // Sync state whenever existingShift, prefillFromPlan, defaultPointCode or date changes
+  // Sync state whenever existingShift, prefillFromPlan, defaultPointCode, teamMembers or date changes
   useEffect(() => {
     setSaveError('');
+    setActiveDateStr(dateStr);
     const nextCode =
       existingShift?.workplace_code ||
       existingShift?.workplace_id ||
@@ -94,8 +148,28 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
       '';
     setSelectedPointCode(nextCode);
 
+    const matchedEmp = existingShift
+      ? findMemberMatch(existingShift.user_id, existingShift.user_name)
+      : prefillFromPlan
+      ? findMemberMatch(prefillFromPlan.user_id, prefillFromPlan.user_name)
+      : initialUserId
+      ? findMemberMatch(initialUserId)
+      : isSuperadmin
+      ? selectableMembers[0]
+      : undefined;
+
+    if (matchedEmp?.id) {
+      setSelectedEmployeeId(matchedEmp.id);
+    } else if (existingShift?.user_id) {
+      setSelectedEmployeeId(existingShift.user_id);
+    } else {
+      setSelectedEmployeeId('');
+    }
+
     const targetAccUser =
-      linkedAccounts.find((a) => a.workplace.code === nextCode)?.user || currentUser;
+      (isSuperadmin && matchedEmp) ||
+      linkedAccounts.find((a) => a.workplace.code === nextCode)?.user ||
+      currentUser;
 
     if (existingShift) {
       setIsDayOff(existingShift.is_day_off === 1);
@@ -126,12 +200,12 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
       setComment('');
       setSwapNote('');
     }
-  }, [existingShift, prefillFromPlan, defaultPointCode, dateStr, currentUser, linkedAccounts]);
+  }, [existingShift, prefillFromPlan, defaultPointCode, dateStr, currentUser, linkedAccounts, isSuperadmin, initialUserId, teamMembers.length]);
 
   const handleSelectPointCode = (nextCode: string) => {
     triggerHaptic('light');
     setSelectedPointCode(nextCode);
-    if (!existingShift) {
+    if (!existingShift && !isSuperadmin) {
       const nextUser = linkedAccounts.find((a) => a.workplace.code === nextCode)?.user;
       if (nextUser) {
         setRateType(nextUser.default_rate_type || 'hourly');
@@ -143,8 +217,21 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
     }
   };
 
+  const handleSelectEmployee = (nextEmployeeId: string) => {
+    triggerHaptic('light');
+    setSelectedEmployeeId(nextEmployeeId);
+    const nextMember = selectableMembers.find((m) => m.id === nextEmployeeId);
+    if (!existingShift && nextMember) {
+      setRateType(nextMember.default_rate_type || 'hourly');
+      setHourlyRate(nextMember.hourly_rate ?? 350);
+      setShiftFlatRate(nextMember.shift_flat_rate ?? 3000);
+      setSalesPercent(nextMember.sales_percent ?? 3);
+      setSharedSalesPercent(nextMember.shared_sales_percent ?? 0);
+    }
+  };
+
   // Format date
-  const [sY, sM, sD] = dateStr.split('-').map(Number);
+  const [sY, sM, sD] = (activeDateStr || dateStr).split('-').map(Number);
   const dayNumber = sD || 1;
   const monthName = t.dates.monthsGenitive[(sM || 1) - 1] || '';
 
@@ -190,15 +277,29 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
 
   const handleSave = async () => {
     setSaveError('');
+    if (isSuperadmin && !selectedEmployee && !existingShift) {
+      setSaveError(t.shiftModal.noEmployeesOnPoint);
+      triggerHaptic('error');
+      return;
+    }
+
     try {
       setIsSaving(true);
       triggerHaptic('medium');
 
+      const resolvedTargetUserId = isSuperadmin
+        ? selectedEmployee?.id || existingShift?.user_id
+        : existingShift?.user_id || effectiveUser?.id;
+      const resolvedTargetUsername = isSuperadmin
+        ? selectedEmployee?.username || selectedEmployee?.name || existingShift?.user_name
+        : existingShift?.user_name || effectiveUser?.username || effectiveUser?.name;
+
       await onSave({
-        date: dateStr,
+        shift_id: existingShift?.id,
+        date: activeDateStr || dateStr,
         point_code: selectedPointCode || currentUser?.workplace_code,
-        target_user_id: existingShift?.user_id || effectiveUser?.id,
-        target_username: existingShift?.user_name || effectiveUser?.username || effectiveUser?.name,
+        target_user_id: resolvedTargetUserId,
+        target_username: resolvedTargetUsername,
         is_day_off: isDayOff ? 1 : 0,
         start_time: startTime,
         end_time: endTime,
@@ -290,6 +391,59 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {/* Superadmin Employee Selector & Optional Date Picker */}
+        {isSuperadmin && (
+          <div className="mt-3 p-3 rounded-2xl bg-indigo-950/35 border border-indigo-700/40 space-y-2.5">
+            <div>
+              <label className="flex items-center gap-1.5 text-[11px] font-bold text-indigo-300 mb-1.5">
+                <UserIcon className="w-3.5 h-3.5 text-indigo-400" />
+                <span>{t.shiftModal.employeeLabel}</span>
+              </label>
+              {selectableMembers.length > 0 ? (
+                <div className="relative">
+                  <select
+                    value={selectedEmployeeId}
+                    onChange={(e) => handleSelectEmployee(e.target.value)}
+                    className="w-full bg-neutral-800 text-white text-xs font-bold p-2.5 pr-8 rounded-xl border border-indigo-600/40 appearance-none focus:outline-none focus:border-emerald-500 cursor-pointer"
+                  >
+                    {selectableMembers.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} ({m.role_title || t.common.employee}) • {getCurrencySymbol(m.currency)}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-4 h-4 text-neutral-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                </div>
+              ) : (
+                <div className="text-xs text-amber-300 bg-amber-950/40 border border-amber-700/40 rounded-xl p-2.5">
+                  {existingShift?.user_name ? (
+                    <span className="font-bold">{existingShift.user_name}</span>
+                  ) : (
+                    t.shiftModal.noEmployeesOnPoint
+                  )}
+                </div>
+              )}
+            </div>
+
+            {allowDateChange && (
+              <div>
+                <label className="flex items-center gap-1.5 text-[11px] font-bold text-indigo-300 mb-1">
+                  <Calendar className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>{t.shiftModal.dateInputLabel}</span>
+                </label>
+                <input
+                  type="date"
+                  value={activeDateStr}
+                  onChange={(e) => {
+                    if (e.target.value) setActiveDateStr(e.target.value);
+                  }}
+                  className="w-full bg-neutral-800 text-white text-xs font-mono font-bold p-2 rounded-xl border border-indigo-600/40 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Multi-point selector when adding a new shift */}
         {!existingShift && linkedAccounts.length > 1 && (
@@ -864,8 +1018,8 @@ export const ShiftModal: React.FC<ShiftModalProps> = ({
           <button
             type="button"
             onClick={handleSave}
-            disabled={isSaving}
-            className="w-full py-3.5 rounded-2xl bg-[#10B981] hover:bg-emerald-600 active:scale-[0.99] text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/30 transition cursor-pointer"
+            disabled={isSaving || (isSuperadmin && !selectedEmployee && !existingShift)}
+            className="w-full py-3.5 rounded-2xl bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 active:scale-[0.99] text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/30 transition cursor-pointer"
           >
             <CheckCircle2 className="w-5 h-5" />
             <span>{isSaving ? t.common.saving : t.shiftModal.saveBtn}</span>

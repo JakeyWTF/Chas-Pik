@@ -584,7 +584,7 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
             </div>
           ) : (
             hasMultiplePoints &&
-            selectedActualWorkShifts.length < linkedAccounts.length && (
+            selectedActualWorkShifts.length < linkedAccounts.length ? (
               <button
                 type="button"
                 onClick={() => {
@@ -596,7 +596,19 @@ export const CalendarMonth: React.FC<CalendarMonthProps> = ({
                 <Plus className="w-3.5 h-3.5" />
                 <span>{t.calendar.addShiftOtherPointFor} {formatSelectedDateTitle(selectedDate)}</span>
               </button>
-            )
+            ) : isSuperadmin ? (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  onOpenShiftModal(selectedDate);
+                }}
+                className="w-full py-2.5 px-3 rounded-xl border border-dashed border-purple-300 dark:border-purple-700/70 text-xs font-semibold text-purple-700 dark:text-purple-300 hover:bg-purple-50/50 dark:hover:bg-purple-950/25 flex items-center justify-center gap-1.5 transition cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{t.calendar.addEmployeeShiftFor} {formatSelectedDateTitle(selectedDate)}</span>
+              </button>
+            ) : null
           )}
         </div>
       )}

@@ -588,6 +588,7 @@ export default function App() {
     const targetUser = targetMember || targetAcc?.user || currentUser;
 
     await saveActualShiftToSupabase({
+      shift_id: shiftData.shift_id,
       point_code: targetPointCode,
       user_id: targetMember?.id || shiftData.target_user_id || targetUser.id,
       username: targetMember?.username || shiftData.target_username || targetUser.username || targetUser.name,
@@ -595,7 +596,10 @@ export default function App() {
       start_time: shiftData.start_time || '12:00',
       end_time: shiftData.end_time || '00:00',
       rate_type: shiftData.rate_type || targetUser.default_rate_type || 'hourly',
-      hourly_rate: Number(shiftData.hourly_rate) || targetUser.hourly_rate || 350,
+      hourly_rate:
+        shiftData.hourly_rate !== undefined && shiftData.hourly_rate !== null
+          ? Number(shiftData.hourly_rate)
+          : targetUser.hourly_rate ?? 350,
       shift_flat_rate: Number(shiftData.shift_flat_rate) ?? targetUser.shift_flat_rate ?? 0,
       sales_percent: Number(shiftData.sales_percent) ?? targetUser.sales_percent ?? 0,
       personal_sales: Number(shiftData.personal_sales) || 0,
@@ -638,6 +642,7 @@ export default function App() {
       planData.shared_sales_percent ?? targetMember.shared_sales_percent ?? 0;
 
     const saved = await savePlannedShiftToSupabase({
+      shift_id: planData.shift_id,
       point_code: currentUser.workplace_code,
       user_id: targetMember.id,
       username: targetUsername,
@@ -656,7 +661,11 @@ export default function App() {
     });
 
     setPlannedShifts((prev) => {
-      const filtered = prev.filter((s) => !(s.user_name === targetUsername && s.date === planData.date));
+      const filtered = prev.filter(
+        (s) =>
+          s.id !== planData.shift_id &&
+          !(s.user_name === targetUsername && s.date === planData.date)
+      );
       return [...filtered, saved];
     });
 
@@ -703,6 +712,7 @@ export default function App() {
           planData.shared_sales_percent ?? targetMember.shared_sales_percent ?? 0;
 
         await savePlannedShiftToSupabase({
+          shift_id: planData.shift_id,
           point_code: currentUser.workplace_code,
           user_id: targetMember.id,
           username: targetUsername,
@@ -798,6 +808,12 @@ export default function App() {
   // Shift swap actions on planned shifts (Биржа подмен) directly in Supabase
   const handleSwapAction = async (shiftId: string, action: 'request' | 'take' | 'cancel', _note?: string) => {
     if (!currentUser) return;
+    if (
+      action === 'take' &&
+      (isSuperadmin || currentUser.is_superadmin || currentUser.id.startsWith('superadmin-'))
+    ) {
+      return;
+    }
 
     // Optimistic UI update: instantly update shift swap status
     setPlannedShifts((prev) =>
@@ -1120,6 +1136,9 @@ export default function App() {
         onUserUpdated={() => {
           void refreshWorkspaceData();
         }}
+        onShiftsUpdated={() => {
+          void refreshWorkspaceData();
+        }}
         onLogout={handleSuperadminLogout}
         currentPointCode={currentUser?.workplace_code}
         onClose={
@@ -1384,6 +1403,8 @@ export default function App() {
             existingShift={editingShift}
             prefillFromPlan={editingPrefillPlanned}
             currentUser={currentUser}
+            teamMembers={teamMembers}
+            isSuperadmin={isSuperadmin}
             linkedAccounts={linkedAccounts}
             defaultPointCode={shiftModalDefaultPointCode}
             onClose={() => {

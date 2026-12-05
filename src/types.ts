@@ -175,3 +175,27 @@ export interface OnlinePresenceUser {
   workplace_code?: string;
   online_at?: string;
 }
+
+export interface SuperadminShiftEntry {
+  id: string;
+  kind: 'actual' | 'planned';
+  point_id: string;
+  point_code: string;
+  point_name: string;
+  user_id: string;
+  username: string;
+  employee_name: string;
+  role_title: string;
+  date: string;
+  start_time: string;
+  end_time: string;
+  hours_worked: number;
+  earned: number;
+  tips: number;
+  currency: CurrencyCode;
+  on_market: boolean;
+  is_fixed: boolean;
+  actualShift?: Shift;
+  plannedShift?: PlannedShift;
+}
+

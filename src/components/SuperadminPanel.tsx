@@ -22,14 +22,21 @@ import {
   AlertCircle,
   Loader2,
   Wallet,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 import { triggerHaptic } from '../lib/telegram';
-import { CurrencyCode, PointOverview, RateType, User } from '../types';
+import { CurrencyCode, PlannedShift, PointOverview, RateType, Shift, SuperadminShiftEntry, User } from '../types';
 import {
   fetchAllPointsForSuperadmin,
   updatePointBySuperadmin,
   fetchAllUsersForSuperadmin,
   updateUserBySuperadmin,
+  fetchAllShiftsForSuperadmin,
+  saveActualShiftToSupabase,
+  savePlannedShiftToSupabase,
+  deleteShiftInSupabase,
+  swapShiftInSupabase,
 } from '../services/supabaseService';
 import {
   SUPPORTED_CURRENCIES,
@@ -39,6 +46,9 @@ import {
 } from '../lib/currency';
 import { useLanguage } from '../contexts/LanguageContext';
 import { pluralize } from '../lib/i18n';
+import { ShiftModal } from './ShiftModal';
+import { PlannedShiftModal } from './PlannedShiftModal';
+import { PlannedShiftSavePayload } from './TeamScheduleTab';
 
 export type { PointOverview };
 
@@ -46,6 +56,7 @@ interface SuperadminPanelProps {
   onSelectPoint: (point: { id: string; code: string; name: string }) => void;
   onPointUpdated?: (point: { id: string; code: string; name: string }) => void;
   onUserUpdated?: (user: User) => void;
+  onShiftsUpdated?: () => void;
   onLogout: () => void;
   currentPointCode?: string;
   onClose?: () => void;
@@ -55,12 +66,13 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
   onSelectPoint,
   onPointUpdated,
   onUserUpdated,
+  onShiftsUpdated,
   onLogout,
   currentPointCode,
   onClose,
 }) => {
   const { lang, locale, t } = useLanguage();
-  const [activeSection, setActiveSection] = useState<'points' | 'users'>('points');
+  const [activeSection, setActiveSection] = useState<'points' | 'users' | 'shifts'>('points');
 
   const getRateTypeLabels = (symbol: string): Record<RateType, string> => ({
     hourly: `${t.superadmin.rateTypeHourlyPrefix} (${symbol}${t.common.perHourShort})`,
@@ -80,6 +92,36 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
   const [isLoadingUsers, setIsLoadingUsers] = useState(true);
   const [userSearchQuery, setUserSearchQuery] = useState('');
   const [selectedPointFilter, setSelectedPointFilter] = useState<string>('ALL');
+
+  // Shifts state
+  const nowDate = new Date();
+  const defaultMonthStr = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}`;
+  const defaultTodayStr = `${defaultMonthStr}-${String(nowDate.getDate()).padStart(2, '0')}`;
+  const [shiftMonth, setShiftMonth] = useState<string>(defaultMonthStr);
+  const [shifts, setShifts] = useState<SuperadminShiftEntry[]>([]);
+  const [isLoadingShifts, setIsLoadingShifts] = useState(false);
+  const [shiftPointFilter, setShiftPointFilter] = useState<string>('ALL');
+  const [shiftUserFilter, setShiftUserFilter] = useState<string>('ALL');
+  const [shiftTypeFilter, setShiftTypeFilter] = useState<'ALL' | 'actual' | 'planned'>('ALL');
+  const [shiftSearchQuery, setShiftSearchQuery] = useState<string>('');
+  const [deletingShiftId, setDeletingShiftId] = useState<string | null>(null);
+
+  // Shift editor modals state inside Superadmin panel
+  const [actualModalState, setActualModalState] = useState<{
+    open: boolean;
+    pointCode: string;
+    dateStr: string;
+    existingShift?: Shift;
+    initialUserId?: string;
+  }>({ open: false, pointCode: '', dateStr: defaultTodayStr });
+
+  const [plannedModalState, setPlannedModalState] = useState<{
+    open: boolean;
+    pointCode: string;
+    dateStr: string;
+    existingPlannedShift?: PlannedShift;
+    initialUserId?: string;
+  }>({ open: false, pointCode: '', dateStr: defaultTodayStr });
 
   // General error & toast
   const [error, setError] = useState('');
@@ -146,10 +188,34 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
     }
   }, [t]);
 
+  const loadShifts = useCallback(
+    async (monthOverride?: string) => {
+      setIsLoadingShifts(true);
+      setError('');
+      try {
+        const data = await fetchAllShiftsForSuperadmin({
+          month: monthOverride ?? shiftMonth,
+        });
+        setShifts(data);
+      } catch (err: any) {
+        console.error(err);
+        setError(err.message || t.superadmin.loadShiftsError);
+        triggerHaptic('error');
+      } finally {
+        setIsLoadingShifts(false);
+      }
+    },
+    [shiftMonth, t]
+  );
+
   useEffect(() => {
     loadPoints();
     loadUsers();
   }, [loadPoints, loadUsers]);
+
+  useEffect(() => {
+    loadShifts(shiftMonth);
+  }, [shiftMonth, loadShifts]);
 
   const handleCopyCode = (code: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -218,6 +284,277 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
     triggerHaptic('light');
     setSelectedPointFilter(point.code);
     setActiveSection('users');
+  };
+
+  const openPointShiftsTab = (point: PointOverview, e: React.MouseEvent) => {
+    e.stopPropagation();
+    triggerHaptic('light');
+    setShiftPointFilter(point.code);
+    setShiftUserFilter('ALL');
+    setActiveSection('shifts');
+  };
+
+  const getEmployeesForPointCode = useCallback(
+    (pointCode: string): User[] => {
+      if (!pointCode || pointCode === 'ALL') return users;
+      const upper = pointCode.toUpperCase();
+      return users.filter(
+        (u) =>
+          (u.workplace_code || '').toUpperCase() === upper ||
+          (u.raw_point_code || '').toUpperCase() === upper
+      );
+    },
+    [users]
+  );
+
+  const buildVirtualSuperUserForPoint = useCallback(
+    (pointCode: string): User => {
+      const pt =
+        points.find(
+          (p) =>
+            p.code.toUpperCase() === pointCode.toUpperCase() ||
+            (p.raw_code || '').toUpperCase() === pointCode.toUpperCase()
+        ) || points[0];
+      return {
+        id: `superadmin-${pt?.id || pointCode}`,
+        tg_id: 'superadmin',
+        username: 'Admin',
+        name: t.auth.superadminTitle,
+        role: 'superadmin',
+        role_title: t.auth.superadminRole,
+        workplace_id: pt?.id || pointCode,
+        workplace_code: pt?.code || pointCode,
+        workplace_name: pt?.name || pointCode,
+        default_rate_type: 'hourly',
+        hourly_rate: 0,
+        shift_flat_rate: 0,
+        sales_percent: 0,
+        schedule_mode: 'weekly',
+        fixed_pattern: '2/2',
+        created_at: new Date().toISOString(),
+        is_superadmin: true,
+      };
+    },
+    [points, t.auth.superadminRole, t.auth.superadminTitle]
+  );
+
+  const resolveDefaultDateForShiftMonth = useCallback(() => {
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+    return todayStr.startsWith(shiftMonth) ? todayStr : `${shiftMonth}-01`;
+  }, [shiftMonth]);
+
+  const openQuickAddShiftForUser = (user: User) => {
+    triggerHaptic('light');
+    const pointCode = user.workplace_code || points[0]?.code || '';
+    if (!pointCode) {
+      showToast('error', t.superadmin.pickPointFirstHint);
+      return;
+    }
+    setActualModalState({
+      open: true,
+      pointCode,
+      dateStr: resolveDefaultDateForShiftMonth(),
+      existingShift: undefined,
+      initialUserId: user.id,
+    });
+  };
+
+  const openUserShiftsTab = (user: User) => {
+    triggerHaptic('light');
+    setShiftPointFilter(user.workplace_code || 'ALL');
+    setShiftUserFilter(user.id);
+    setActiveSection('shifts');
+  };
+
+  const openCreateShiftFromTab = (kind: 'actual' | 'planned') => {
+    triggerHaptic('light');
+    const selectedUserObj =
+      shiftUserFilter !== 'ALL' ? users.find((u) => u.id === shiftUserFilter) : undefined;
+    const candidatePointCode =
+      (shiftPointFilter !== 'ALL' ? shiftPointFilter : '') ||
+      selectedUserObj?.workplace_code ||
+      points.find((p) => getEmployeesForPointCode(p.code).length > 0)?.code ||
+      points[0]?.code ||
+      '';
+
+    if (!candidatePointCode) {
+      showToast('error', t.superadmin.pickPointFirstHint);
+      return;
+    }
+
+    const pointEmployees = getEmployeesForPointCode(candidatePointCode);
+    if (pointEmployees.length === 0) {
+      showToast('error', t.superadmin.noEmployeesInPointHint);
+      return;
+    }
+
+    const targetDate = resolveDefaultDateForShiftMonth();
+    const initialUser =
+      shiftUserFilter !== 'ALL' && pointEmployees.some((e) => e.id === shiftUserFilter)
+        ? shiftUserFilter
+        : pointEmployees[0]?.id;
+
+    if (kind === 'actual') {
+      setActualModalState({
+        open: true,
+        pointCode: candidatePointCode,
+        dateStr: targetDate,
+        existingShift: undefined,
+        initialUserId: initialUser,
+      });
+    } else {
+      setPlannedModalState({
+        open: true,
+        pointCode: candidatePointCode,
+        dateStr: targetDate,
+        existingPlannedShift: undefined,
+        initialUserId: initialUser,
+      });
+    }
+  };
+
+  const openEditShiftEntry = (entry: SuperadminShiftEntry) => {
+    triggerHaptic('light');
+    if (entry.kind === 'actual' && entry.actualShift) {
+      setActualModalState({
+        open: true,
+        pointCode: entry.point_code,
+        dateStr: entry.date,
+        existingShift: entry.actualShift,
+        initialUserId: entry.user_id,
+      });
+    } else if (entry.kind === 'planned' && entry.plannedShift) {
+      setPlannedModalState({
+        open: true,
+        pointCode: entry.point_code,
+        dateStr: entry.date,
+        existingPlannedShift: entry.plannedShift,
+        initialUserId: entry.user_id,
+      });
+    }
+  };
+
+  const handleSaveSuperadminActualShift = async (shiftData: any) => {
+    const pointCode = shiftData.point_code || actualModalState.pointCode;
+    const pointEmployees = getEmployeesForPointCode(pointCode);
+    const targetMember =
+      pointEmployees.find(
+        (m) =>
+          (shiftData.target_user_id && m.id === shiftData.target_user_id) ||
+          (shiftData.target_username &&
+            m.username?.toLowerCase() === String(shiftData.target_username).toLowerCase())
+      ) ||
+      users.find(
+        (m) =>
+          (shiftData.target_user_id && m.id === shiftData.target_user_id) ||
+          (shiftData.target_username &&
+            m.username?.toLowerCase() === String(shiftData.target_username).toLowerCase())
+      );
+
+    if (!targetMember && !shiftData.target_username) {
+      throw new Error(t.errors.userNotFound);
+    }
+
+    await saveActualShiftToSupabase({
+      shift_id: shiftData.shift_id,
+      point_code: pointCode,
+      user_id: targetMember?.id || shiftData.target_user_id || '',
+      username: targetMember?.username || shiftData.target_username || '',
+      date: shiftData.date,
+      start_time: shiftData.start_time || '12:00',
+      end_time: shiftData.end_time || '00:00',
+      rate_type: shiftData.rate_type || targetMember?.default_rate_type || 'hourly',
+      hourly_rate:
+        shiftData.hourly_rate !== undefined && shiftData.hourly_rate !== null
+          ? Number(shiftData.hourly_rate)
+          : targetMember?.hourly_rate ?? 350,
+      shift_flat_rate: Number(shiftData.shift_flat_rate) ?? targetMember?.shift_flat_rate ?? 0,
+      sales_percent: Number(shiftData.sales_percent) ?? targetMember?.sales_percent ?? 0,
+      personal_sales: Number(shiftData.personal_sales) || 0,
+      shared_sales_percent:
+        Number(shiftData.shared_sales_percent) ?? targetMember?.shared_sales_percent ?? 0,
+      shared_sales: Number(shiftData.shared_sales) || 0,
+      tips: Number(shiftData.tips) || 0,
+      comment: shiftData.comment,
+      is_day_off: shiftData.is_day_off ? 1 : 0,
+      currency: shiftData.currency || targetMember?.currency,
+    });
+
+    await Promise.all([loadShifts(shiftMonth), loadPoints()]);
+    onShiftsUpdated?.();
+    showToast('success', t.superadmin.shiftSavedToast);
+  };
+
+  const handleSaveSuperadminPlannedShift = async (planData: PlannedShiftSavePayload) => {
+    const pointCode = plannedModalState.pointCode;
+    const pointEmployees = getEmployeesForPointCode(pointCode);
+    const targetMember =
+      pointEmployees.find(
+        (m) => m.id === planData.target_user_id || m.username === planData.target_user_id
+      ) ||
+      users.find(
+        (m) => m.id === planData.target_user_id || m.username === planData.target_user_id
+      );
+
+    if (!targetMember) {
+      throw new Error(t.errors.userNotFound);
+    }
+
+    await savePlannedShiftToSupabase({
+      shift_id: planData.shift_id,
+      point_code: pointCode,
+      user_id: targetMember.id,
+      username: targetMember.username || targetMember.name,
+      date: planData.date,
+      start_time: planData.start_time || '12:00',
+      end_time: planData.end_time || '00:00',
+      hourly_rate: planData.hourly_rate ?? targetMember.hourly_rate ?? 350,
+      shift_flat_rate: planData.shift_flat_rate ?? targetMember.shift_flat_rate ?? 0,
+      sales_percent: planData.sales_percent ?? targetMember.sales_percent ?? 0,
+      shared_sales_percent:
+        planData.shared_sales_percent ?? targetMember.shared_sales_percent ?? 0,
+      rate_type: planData.rate_type ?? targetMember.default_rate_type ?? 'hourly',
+      planned_earned: planData.planned_earned,
+      schedule_type: planData.schedule_type || 'weekly',
+      is_day_off: planData.is_day_off,
+      comment: planData.comment,
+    });
+
+    await Promise.all([loadShifts(shiftMonth), loadPoints()]);
+    onShiftsUpdated?.();
+    showToast('success', t.superadmin.shiftSavedToast);
+  };
+
+  const handleDeleteSuperadminShift = async (shiftId: string) => {
+    setDeletingShiftId(shiftId);
+    try {
+      await deleteShiftInSupabase(shiftId);
+      triggerHaptic('success');
+      await Promise.all([loadShifts(shiftMonth), loadPoints()]);
+      onShiftsUpdated?.();
+      showToast('success', t.superadmin.shiftDeletedToast);
+    } catch (err: any) {
+      triggerHaptic('error');
+      showToast('error', err.message || t.errors.actionDeleteShift);
+      throw err;
+    } finally {
+      setDeletingShiftId(null);
+    }
+  };
+
+  const handleSuperadminSwapAction = async (
+    shiftId: string,
+    action: 'request' | 'cancel'
+  ) => {
+    await swapShiftInSupabase(shiftId, action, {
+      id: 'superadmin',
+      username: 'Admin',
+    });
+    await Promise.all([loadShifts(shiftMonth), loadPoints()]);
+    onShiftsUpdated?.();
   };
 
   const openEditUserModal = (user: User) => {
@@ -310,6 +647,41 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
     );
   });
 
+  const shiftPointFilterMembers = getEmployeesForPointCode(shiftPointFilter);
+
+  const filteredShifts = shifts.filter((entry) => {
+    if (shiftPointFilter !== 'ALL') {
+      const upper = shiftPointFilter.toUpperCase();
+      if (entry.point_code.toUpperCase() !== upper && entry.point_id.toUpperCase() !== upper) {
+        return false;
+      }
+    }
+    if (shiftUserFilter !== 'ALL') {
+      const selectedU = users.find((u) => u.id === shiftUserFilter);
+      const matchesSelectedUser =
+        entry.user_id === shiftUserFilter ||
+        (selectedU?.username &&
+          entry.username.toLowerCase() === selectedU.username.toLowerCase());
+      if (!matchesSelectedUser) return false;
+    }
+    if (shiftTypeFilter !== 'ALL' && entry.kind !== shiftTypeFilter) {
+      return false;
+    }
+    const q = shiftSearchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      entry.employee_name.toLowerCase().includes(q) ||
+      entry.username.toLowerCase().includes(q) ||
+      entry.point_name.toLowerCase().includes(q) ||
+      entry.point_code.toLowerCase().includes(q) ||
+      entry.date.includes(q)
+    );
+  });
+
+  const totalFilteredShiftHours = Number(
+    filteredShifts.reduce((acc, s) => acc + (s.hours_worked || 0), 0).toFixed(1)
+  );
+
   const formatDate = (dateStr: string) => {
     if (!dateStr) return '';
     try {
@@ -397,22 +769,22 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
           </div>
         </div>
 
-        {/* Section Switch Tabs: Points vs Users */}
-        <div className="w-full max-w-4xl mx-auto px-3.5 sm:px-6 pb-2.5 flex items-center gap-2">
+        {/* Section Switch Tabs: Points vs Users vs Shifts */}
+        <div className="w-full max-w-4xl mx-auto px-3.5 sm:px-6 pb-2.5 flex items-center gap-2 flex-wrap">
           <button
             type="button"
             onClick={() => {
               triggerHaptic('light');
               setActiveSection('points');
             }}
-            className={`flex-1 sm:flex-initial px-3.5 py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+            className={`flex-1 sm:flex-initial px-3 py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer ${
               activeSection === 'points'
                 ? 'bg-white text-purple-950 shadow-md'
                 : 'bg-white/10 text-purple-100 hover:bg-white/15 border border-white/10'
             }`}
           >
-            <Building2 className="w-3.5 h-3.5" />
-            <span>
+            <Building2 className="w-3.5 h-3.5 flex-shrink-0" />
+            <span className="truncate">
               {t.superadmin.tabPoints} ({points.length})
             </span>
           </button>
@@ -423,15 +795,33 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
               triggerHaptic('light');
               setActiveSection('users');
             }}
-            className={`flex-1 sm:flex-initial px-3.5 py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+            className={`flex-1 sm:flex-initial px-3 py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer ${
               activeSection === 'users'
                 ? 'bg-white text-purple-950 shadow-md'
                 : 'bg-white/10 text-purple-100 hover:bg-white/15 border border-white/10'
             }`}
           >
-            <UserCog className="w-3.5 h-3.5" />
-            <span>
+            <UserCog className="w-3.5 h-3.5 flex-shrink-0" />
+            <span className="truncate">
               {t.superadmin.tabUsers} ({users.length})
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('light');
+              setActiveSection('shifts');
+            }}
+            className={`flex-1 sm:flex-initial px-3 py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              activeSection === 'shifts'
+                ? 'bg-white text-purple-950 shadow-md'
+                : 'bg-white/10 text-purple-100 hover:bg-white/15 border border-white/10'
+            }`}
+          >
+            <CalendarDays className="w-3.5 h-3.5 flex-shrink-0" />
+            <span className="truncate">
+              {t.superadmin.tabShifts} ({shifts.length})
             </span>
           </button>
         </div>
@@ -601,7 +991,12 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                             </div>
                           </div>
 
-                          <div className="p-2 sm:p-2.5 rounded-xl bg-gray-50 dark:bg-neutral-800/70 border border-gray-100 dark:border-neutral-800 flex items-center gap-2 min-w-0">
+                          <button
+                            type="button"
+                            onClick={(e) => openPointShiftsTab(point, e)}
+                            className="p-2 sm:p-2.5 rounded-xl bg-gray-50 dark:bg-neutral-800/70 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 border border-gray-100 dark:border-neutral-800 hover:border-emerald-200 dark:hover:border-emerald-800 flex items-center gap-2 min-w-0 text-left transition cursor-pointer"
+                            title={t.superadmin.shiftsSectionTitle}
+                          >
                             <CalendarDays className="w-4 h-4 text-emerald-500 flex-shrink-0" />
                             <div className="min-w-0">
                               <div className="text-[10px] font-medium text-gray-400 uppercase truncate">
@@ -618,7 +1013,7 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                                 })}
                               </div>
                             </div>
-                          </div>
+                          </button>
                         </div>
                       </div>
 
@@ -671,7 +1066,7 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
               </div>
             )}
           </>
-        ) : (
+        ) : activeSection === 'users' ? (
           /* Employees & Passwords Management Section */
           <>
             <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-neutral-900 border border-purple-100 dark:border-purple-950/60 shadow-sm space-y-3 box-border">
@@ -802,16 +1197,320 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => openEditUserModal(u)}
-                      className="w-full py-2 px-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 border border-indigo-200 dark:border-indigo-800/70 text-indigo-700 dark:text-indigo-300 text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-[0.98]"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                      <span>{t.superadmin.editUserProfilePasswordBtn}</span>
-                    </button>
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openQuickAddShiftForUser(u)}
+                          className="py-2 px-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold flex items-center justify-center gap-1 transition cursor-pointer active:scale-[0.98]"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>{t.superadmin.addShiftShortBtn.replace(/^\+\s*/, '')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openUserShiftsTab(u)}
+                          className="py-2 px-2.5 rounded-xl bg-gray-50 dark:bg-neutral-800 hover:bg-gray-100 dark:hover:bg-neutral-700 border border-gray-200 dark:border-neutral-700 text-gray-700 dark:text-gray-200 text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-[0.98]"
+                        >
+                          <CalendarDays className="w-3.5 h-3.5" />
+                          <span>{t.superadmin.viewUserShiftsBtn}</span>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => openEditUserModal(u)}
+                        className="w-full py-2 px-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 border border-indigo-200 dark:border-indigo-800/70 text-indigo-700 dark:text-indigo-300 text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-[0.98]"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>{t.superadmin.editUserProfilePasswordBtn}</span>
+                      </button>
+                    </div>
                   </div>
                 ))}
+              </div>
+            )}
+          </>
+        ) : (
+          /* Shifts Management Section */
+          <>
+            <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-neutral-900 border border-purple-100 dark:border-purple-950/60 shadow-sm space-y-3.5 box-border">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-11 h-11 rounded-2xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center flex-shrink-0">
+                    <CalendarDays className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                      {t.superadmin.shiftsSectionTitle}
+                    </div>
+                    <div className="text-lg sm:text-xl font-extrabold text-gray-900 dark:text-white flex items-center gap-2 flex-wrap">
+                      <span>
+                        {filteredShifts.length}{' '}
+                        {pluralize(lang, filteredShifts.length, {
+                          ruOne: t.plurals.shiftOne,
+                          ruFew: t.plurals.shiftFew,
+                          ruMany: t.plurals.shiftMany,
+                          enOne: t.plurals.shiftOne,
+                          enMany: t.plurals.shiftMany,
+                        })}
+                      </span>
+                      <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-neutral-800 text-slate-600 dark:text-slate-300">
+                        {t.superadmin.totalHoursShortLabel} {totalFilteredShiftHours} {t.common.hoursShort}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <label className="flex-1 sm:flex-initial flex items-center gap-2 px-3 py-1.5 rounded-xl border border-gray-200 dark:border-neutral-800 bg-gray-50 dark:bg-neutral-800 text-xs font-bold text-gray-700 dark:text-gray-200">
+                    <span className="text-[11px] text-gray-400 uppercase">{t.superadmin.shiftMonthLabel}</span>
+                    <input
+                      type="month"
+                      value={shiftMonth}
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          triggerHaptic('light');
+                          setShiftMonth(e.target.value);
+                        }
+                      }}
+                      className="bg-transparent text-xs font-mono font-bold text-gray-900 dark:text-white outline-none"
+                    />
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      void loadShifts(shiftMonth);
+                    }}
+                    disabled={isLoadingShifts}
+                    className="p-2 rounded-xl border border-gray-200 dark:border-neutral-800 bg-white dark:bg-neutral-800 text-gray-600 dark:text-gray-300 hover:text-purple-600 transition cursor-pointer flex-shrink-0 active:scale-95"
+                    title={t.superadmin.refreshBtn}
+                  >
+                    <RefreshCw className={`w-4 h-4 ${isLoadingShifts ? 'animate-spin text-purple-500' : ''}`} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Action Buttons to add Factual or Planned shift */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => openCreateShiftFromTab('actual')}
+                  className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm shadow-emerald-600/20 transition cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{t.superadmin.addActualShiftBtn.replace(/^\+\s*/, '')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openCreateShiftFromTab('planned')}
+                  className="py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm shadow-indigo-600/20 transition cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{t.superadmin.addPlannedShiftBtn.replace(/^\+\s*/, '')}</span>
+                </button>
+              </div>
+
+              {/* Filters */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <select
+                  value={shiftPointFilter}
+                  onChange={(e) => {
+                    const nextCode = e.target.value;
+                    triggerHaptic('light');
+                    setShiftPointFilter(nextCode);
+                    if (nextCode !== 'ALL' && shiftUserFilter !== 'ALL') {
+                      const nextEmployees = getEmployeesForPointCode(nextCode);
+                      if (!nextEmployees.some((u) => u.id === shiftUserFilter)) {
+                        setShiftUserFilter('ALL');
+                      }
+                    }
+                  }}
+                  className="px-3 py-2 rounded-xl border border-gray-200 dark:border-neutral-800 bg-gray-50 dark:bg-neutral-800 text-xs font-bold text-gray-900 dark:text-white focus:ring-2 focus:ring-purple-500 outline-none"
+                >
+                  <option value="ALL">{t.superadmin.filterAllPoints}</option>
+                  {points.map((pt) => (
+                    <option key={pt.id} value={pt.code}>
+                      {pt.name} ({pt.code})
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={shiftUserFilter}
+                  onChange={(e) => {
+                    triggerHaptic('light');
+                    setShiftUserFilter(e.target.value);
+                  }}
+                  className="px-3 py-2 rounded-xl border border-gray-200 dark:border-neutral-800 bg-gray-50 dark:bg-neutral-800 text-xs font-bold text-gray-900 dark:text-white focus:ring-2 focus:ring-purple-500 outline-none"
+                >
+                  <option value="ALL">
+                    {t.superadmin.filterAllEmployees} ({shiftPointFilterMembers.length})
+                  </option>
+                  {shiftPointFilterMembers.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.name || emp.username} (@{emp.username})
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={shiftTypeFilter}
+                  onChange={(e) => {
+                    triggerHaptic('light');
+                    setShiftTypeFilter(e.target.value as 'ALL' | 'actual' | 'planned');
+                  }}
+                  className="px-3 py-2 rounded-xl border border-gray-200 dark:border-neutral-800 bg-gray-50 dark:bg-neutral-800 text-xs font-bold text-gray-900 dark:text-white focus:ring-2 focus:ring-purple-500 outline-none"
+                >
+                  <option value="ALL">{t.superadmin.filterAllTypes}</option>
+                  <option value="actual">{t.superadmin.filterActualOnly}</option>
+                  <option value="planned">{t.superadmin.filterPlannedOnly}</option>
+                </select>
+              </div>
+
+              <div className="relative">
+                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                <input
+                  type="text"
+                  placeholder={t.superadmin.searchUsersPlaceholder}
+                  value={shiftSearchQuery}
+                  onChange={(e) => setShiftSearchQuery(e.target.value)}
+                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-gray-200 dark:border-neutral-800 bg-gray-50 dark:bg-neutral-800/80 text-xs font-medium text-gray-900 dark:text-white focus:ring-2 focus:ring-purple-500 outline-none box-border"
+                />
+              </div>
+            </div>
+
+            {isLoadingShifts && shifts.length === 0 ? (
+              <div className="space-y-2.5">
+                {[1, 2, 3].map((i) => (
+                  <div
+                    key={i}
+                    className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-gray-100 dark:border-neutral-800 animate-pulse space-y-2"
+                  >
+                    <div className="h-4 bg-gray-200 dark:bg-neutral-800 rounded w-1/3" />
+                    <div className="h-3 bg-gray-100 dark:bg-neutral-800/60 rounded w-1/2" />
+                  </div>
+                ))}
+              </div>
+            ) : filteredShifts.length === 0 ? (
+              <div className="p-8 text-center bg-white dark:bg-neutral-900 rounded-2xl border border-gray-100 dark:border-neutral-800 space-y-2">
+                <CalendarDays className="w-10 h-10 text-gray-300 dark:text-neutral-700 mx-auto" />
+                <div className="text-sm font-bold text-gray-700 dark:text-gray-300">
+                  {t.superadmin.noShiftsFound}
+                </div>
+                <p className="text-xs text-gray-400 max-w-sm mx-auto">
+                  {t.superadmin.noShiftsHint}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {filteredShifts.map((entry) => {
+                  const sym = getCurrencySymbol(entry.currency);
+                  const isDeleting = deletingShiftId === entry.id;
+                  const weekdayShort = (() => {
+                    try {
+                      return new Date(`${entry.date}T00:00:00`).toLocaleDateString(locale, {
+                        weekday: 'short',
+                        day: 'numeric',
+                        month: 'short',
+                      });
+                    } catch {
+                      return entry.date;
+                    }
+                  })();
+
+                  return (
+                    <div
+                      key={entry.id}
+                      onClick={() => openEditShiftEntry(entry)}
+                      className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-gray-200/80 dark:border-neutral-800 hover:border-purple-400 dark:hover:border-purple-600 shadow-sm hover:shadow-md transition cursor-pointer flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-extrabold text-gray-900 dark:text-white">
+                            {weekdayShort}
+                          </span>
+                          <span className="text-[10px] font-mono text-gray-400">
+                            {entry.date}
+                          </span>
+                          {entry.kind === 'actual' ? (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold">
+                              {t.calendar.factBadge}
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[10px] font-extrabold">
+                              {t.calendar.planBadge}
+                            </span>
+                          )}
+                          {entry.on_market && (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 text-[10px] font-extrabold">
+                              {t.calendar.seekingSwapShort}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-extrabold text-gray-900 dark:text-white truncate">
+                            {entry.employee_name}
+                          </span>
+                          <span className="text-[11px] font-mono text-gray-500 dark:text-gray-400">
+                            @{entry.username}
+                          </span>
+                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border border-purple-200/60 dark:border-purple-800/40">
+                            {entry.point_name} ({entry.point_code})
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-3 text-xs text-gray-500 dark:text-gray-400 flex-wrap">
+                          <span className="inline-flex items-center gap-1 font-mono font-semibold text-gray-700 dark:text-gray-300">
+                            <Clock className="w-3.5 h-3.5 text-gray-400" />
+                            {entry.start_time}–{entry.end_time} ({entry.hours_worked} {t.common.hoursShort})
+                          </span>
+                          <span className="font-extrabold text-emerald-600 dark:text-emerald-400">
+                            +{Math.round(entry.earned).toLocaleString(locale)} {sym}
+                          </span>
+                          {entry.tips > 0 && (
+                            <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                              +{Math.round(entry.tips).toLocaleString(locale)} {sym} ({t.report.tipsShort})
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openEditShiftEntry(entry);
+                          }}
+                          className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-600 dark:text-indigo-300 transition cursor-pointer"
+                          title={t.common.edit}
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteSuperadminShift(entry.id);
+                          }}
+                          className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-400 transition cursor-pointer disabled:opacity-50"
+                          title={t.common.delete}
+                        >
+                          {isDeleting ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </>
@@ -1191,6 +1890,53 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {/* MODAL: Superadmin Factual Shift Editor */}
+      {actualModalState.open && (
+        <ShiftModal
+          isOpen={actualModalState.open}
+          dateStr={actualModalState.dateStr}
+          existingShift={actualModalState.existingShift}
+          initialUserId={actualModalState.initialUserId}
+          allowDateChange={true}
+          currentUser={buildVirtualSuperUserForPoint(actualModalState.pointCode)}
+          teamMembers={getEmployeesForPointCode(actualModalState.pointCode)}
+          isSuperadmin={true}
+          defaultPointCode={actualModalState.pointCode}
+          onClose={() =>
+            setActualModalState((prev) => ({
+              ...prev,
+              open: false,
+              existingShift: undefined,
+            }))
+          }
+          onSave={handleSaveSuperadminActualShift}
+          onDelete={handleDeleteSuperadminShift}
+          onSwapAction={(id, act) => handleSuperadminSwapAction(id, act)}
+        />
+      )}
+
+      {/* MODAL: Superadmin Planned Shift Editor */}
+      {plannedModalState.open && (
+        <PlannedShiftModal
+          isOpen={plannedModalState.open}
+          dateStr={plannedModalState.dateStr}
+          existingPlannedShift={plannedModalState.existingPlannedShift}
+          initialUserId={plannedModalState.initialUserId}
+          allowDateChange={true}
+          currentUser={buildVirtualSuperUserForPoint(plannedModalState.pointCode)}
+          teamMembers={getEmployeesForPointCode(plannedModalState.pointCode)}
+          onClose={() =>
+            setPlannedModalState((prev) => ({
+              ...prev,
+              open: false,
+              existingPlannedShift: undefined,
+            }))
+          }
+          onSave={handleSaveSuperadminPlannedShift}
+          onDelete={handleDeleteSuperadminShift}
+        />
       )}
 
       {/* Toast Notification */}

@@ -1,6 +1,6 @@
 import { supabase } from '../lib/supabase';
 import bcrypt from 'bcryptjs';
-import { User, Shift, PlannedShift, MonthStats, PlanStats, FixedPattern, ScheduleMode, RateType, LinkedPointAccount, CurrencyCode, Language } from '../types';
+import { User, Shift, PlannedShift, MonthStats, PlanStats, FixedPattern, ScheduleMode, RateType, LinkedPointAccount, CurrencyCode, Language, SuperadminShiftEntry } from '../types';
 import { DEFAULT_CURRENCY, getCurrencySymbol, normalizeCurrency } from '../lib/currency';
 import { getCurrentLanguage, getLocale, getTranslations, normalizeLanguage } from '../lib/i18n';
 
@@ -2779,6 +2779,7 @@ export async function fetchMultiPointCalendarShiftsFromSupabase(params: {
  * Save or update a planned shift directly in Supabase shifts table
  */
 export async function savePlannedShiftToSupabase(params: {
+  shift_id?: string;
   point_code: string;
   user_id: string;
   username: string;
@@ -2798,6 +2799,7 @@ export async function savePlannedShiftToSupabase(params: {
   comment?: string;
 }): Promise<PlannedShift> {
   const {
+    shift_id,
     point_code,
     user_id,
     username,
@@ -2824,17 +2826,27 @@ export async function savePlannedShiftToSupabase(params: {
   const normalizedRateType = normalizeRateType(rate_type);
 
   if (is_day_off) {
-    // If day off, remove existing planned shift for this date & user
-    const { error: delDayErr } = await supabase
-      .from('shifts')
-      .delete()
-      .in('point_code', queryCodes)
-      .eq('shift_date', date)
-      .eq('username', username)
-      .is('tips', null);
+    // If day off, remove existing planned shift by ID (when editing) or by date & user
+    if (shift_id && isValidUuid(shift_id)) {
+      const { error: delByIdErr } = await supabase
+        .from('shifts')
+        .delete()
+        .eq('id', shift_id);
+      if (delByIdErr) {
+        throw new Error(formatSupabaseWriteError(getTranslations().errors.actionSaveShift, delByIdErr, undefined, 'shifts'));
+      }
+    } else {
+      const { error: delDayErr } = await supabase
+        .from('shifts')
+        .delete()
+        .in('point_code', queryCodes)
+        .eq('shift_date', date)
+        .eq('username', username)
+        .is('tips', null);
 
-    if (delDayErr) {
-      throw new Error(formatSupabaseWriteError(getTranslations().errors.actionSaveShift, delDayErr, undefined, 'shifts'));
+      if (delDayErr) {
+        throw new Error(formatSupabaseWriteError(getTranslations().errors.actionSaveShift, delDayErr, undefined, 'shifts'));
+      }
     }
 
     return {
@@ -2881,24 +2893,40 @@ export async function savePlannedShiftToSupabase(params: {
         plannedSharedSales: Number(planned_shared_sales),
       });
 
-  // Check if planned shift already exists for this date and user
-  const { data: existing } = await supabase
-    .from('shifts')
-    .select('id')
-    .in('point_code', queryCodes)
-    .eq('shift_date', date)
-    .eq('username', username)
-    .is('tips', null)
-    .maybeSingle();
+  // Check if planned shift already exists by exact shift_id (editing/reassigning) or by date+username
+  let targetExistingId: string | undefined;
+  if (shift_id && isValidUuid(shift_id)) {
+    const { data: byId } = await supabase
+      .from('shifts')
+      .select('id')
+      .eq('id', shift_id)
+      .maybeSingle();
+    if (byId?.id) {
+      targetExistingId = byId.id;
+    }
+  }
+  if (!targetExistingId) {
+    const { data: existing } = await supabase
+      .from('shifts')
+      .select('id')
+      .in('point_code', queryCodes)
+      .eq('shift_date', date)
+      .eq('username', username)
+      .is('tips', null)
+      .maybeSingle();
+    targetExistingId = existing?.id;
+  }
 
   let resultRow: any = null;
 
-  if (existing?.id) {
+  if (targetExistingId) {
     const { data: updatedRows, error } = await supabase
       .from('shifts')
       .update({
+        point_code: dbPointCode,
         user_id,
         username,
+        shift_date: date,
         start_time: formattedStart,
         end_time: formattedEnd,
         hours,
@@ -2906,7 +2934,7 @@ export async function savePlannedShiftToSupabase(params: {
         tips: null,
         is_fixed: schedule_type === 'fixed',
       })
-      .eq('id', existing.id)
+      .eq('id', targetExistingId)
       .select();
 
     if (error || !updatedRows || updatedRows.length === 0) {
@@ -2974,6 +3002,7 @@ export async function savePlannedShiftToSupabase(params: {
  * Save or update an actual/factual shift (ФАКТ) in Supabase shifts table
  */
 export async function saveActualShiftToSupabase(params: {
+  shift_id?: string;
   point_code: string;
   user_id: string;
   username: string;
@@ -2993,6 +3022,7 @@ export async function saveActualShiftToSupabase(params: {
   currency?: CurrencyCode;
 }): Promise<Shift> {
   const {
+    shift_id,
     point_code,
     user_id,
     username,
@@ -3018,17 +3048,27 @@ export async function saveActualShiftToSupabase(params: {
   const queryCodes = getPointQueryCodes(effectivePoint, point_code);
 
   if (is_day_off) {
-    // Delete factual shift
-    const { error: delFactErr } = await supabase
-      .from('shifts')
-      .delete()
-      .in('point_code', queryCodes)
-      .eq('shift_date', date)
-      .eq('username', username)
-      .not('tips', 'is', null);
+    if (shift_id && isValidUuid(shift_id)) {
+      const { error: delByIdErr } = await supabase
+        .from('shifts')
+        .delete()
+        .eq('id', shift_id);
+      if (delByIdErr) {
+        throw new Error(formatSupabaseWriteError(getTranslations().errors.actionDeleteShift, delByIdErr, undefined, 'shifts'));
+      }
+    } else {
+      // Delete factual shift
+      const { error: delFactErr } = await supabase
+        .from('shifts')
+        .delete()
+        .in('point_code', queryCodes)
+        .eq('shift_date', date)
+        .eq('username', username)
+        .not('tips', 'is', null);
 
-    if (delFactErr) {
-      throw new Error(formatSupabaseWriteError(getTranslations().errors.actionDeleteShift, delFactErr, undefined, 'shifts'));
+      if (delFactErr) {
+        throw new Error(formatSupabaseWriteError(getTranslations().errors.actionDeleteShift, delFactErr, undefined, 'shifts'));
+      }
     }
 
     return {
@@ -3062,22 +3102,40 @@ export async function saveActualShiftToSupabase(params: {
   const formattedStart = formatTimeHHMM(start_time);
   const formattedEnd = formatTimeHHMM(end_time);
 
-  // Check existing actual shift
-  const { data: existing } = await supabase
-    .from('shifts')
-    .select('id')
-    .in('point_code', queryCodes)
-    .eq('shift_date', date)
-    .eq('username', username)
-    .not('tips', 'is', null)
-    .maybeSingle();
+  // Check existing actual shift by exact shift_id (when editing/reassigning) or date+username
+  let targetExistingId: string | undefined;
+  if (shift_id && isValidUuid(shift_id)) {
+    const { data: byId } = await supabase
+      .from('shifts')
+      .select('id')
+      .eq('id', shift_id)
+      .maybeSingle();
+    if (byId?.id) {
+      targetExistingId = byId.id;
+    }
+  }
+  if (!targetExistingId) {
+    const { data: existing } = await supabase
+      .from('shifts')
+      .select('id')
+      .in('point_code', queryCodes)
+      .eq('shift_date', date)
+      .eq('username', username)
+      .not('tips', 'is', null)
+      .maybeSingle();
+    targetExistingId = existing?.id;
+  }
 
   let resultRow: any = null;
 
-  if (existing?.id) {
+  if (targetExistingId) {
     const { data: updatedRows, error } = await supabase
       .from('shifts')
       .update({
+        point_code: dbPointCode,
+        user_id,
+        username,
+        shift_date: date,
         start_time: formattedStart,
         end_time: formattedEnd,
         hours,
@@ -3085,7 +3143,7 @@ export async function saveActualShiftToSupabase(params: {
         tips: Number(tips),
         is_fixed: true,
       })
-      .eq('id', existing.id)
+      .eq('id', targetExistingId)
       .select();
 
     if (error || !updatedRows || updatedRows.length === 0) {
@@ -3902,3 +3960,253 @@ export async function updateUserBySuperadmin(params: {
   const point = findEffectivePoint(effectivePoints, updatedRow.point_code);
   return mapSupabaseUser(updatedRow, point);
 }
+
+/**
+ * Superadmin service: Fetch all employees' shifts (actual & planned) across all points or filtered by point
+ */
+export async function fetchAllShiftsForSuperadmin(params: {
+  month?: string;
+  pointFilterIdOrCode?: string;
+}): Promise<SuperadminShiftEntry[]> {
+  const { month, pointFilterIdOrCode } = params;
+
+  const [{ data: points, error: pointsErr }, { data: allUsers, error: usersErr }] = await Promise.all([
+    supabase.from('points').select('*').order('created_at', { ascending: false }),
+    supabase.from('users').select('*').order('created_at', { ascending: true }),
+  ]);
+
+  if (pointsErr || usersErr) {
+    throw new Error(getTranslations().errors.dbReadError);
+  }
+
+  const effectivePoints = resolveEffectivePoints(points || [], allUsers || []);
+  const effectiveUsers = resolveEffectiveUsers(allUsers || []).filter(
+    (u) => !isSuperadminAccountRow(u)
+  );
+
+  const filterPoint =
+    pointFilterIdOrCode && pointFilterIdOrCode !== 'ALL'
+      ? findEffectivePoint(effectivePoints, pointFilterIdOrCode)
+      : undefined;
+  const filterCodes = filterPoint ? getPointQueryCodes(filterPoint) : null;
+
+  let shiftsQuery = supabase.from('shifts').select('*');
+  if (filterCodes && filterCodes.length > 0) {
+    shiftsQuery = shiftsQuery.in('point_code', filterCodes);
+  }
+  if (month && /^\d{4}-\d{2}$/.test(month)) {
+    const [y, m] = month.split('-').map(Number);
+    const lastDay = new Date(y, m, 0).getDate();
+    shiftsQuery = shiftsQuery
+      .gte('shift_date', `${month}-01`)
+      .lte('shift_date', `${month}-${String(lastDay).padStart(2, '0')}`);
+  }
+
+  const { data: rawShifts, error: shiftsErr } = await shiftsQuery
+    .order('shift_date', { ascending: false })
+    .order('created_at', { ascending: false });
+
+  if (shiftsErr || !rawShifts) {
+    throw new Error(getTranslations().errors.dbReadError);
+  }
+
+  // Index users by id, username, and previous_usernames
+  const userByIdMap = new Map<string, any>();
+  const userByUsernameMap = new Map<string, any>();
+  effectiveUsers.forEach((u) => {
+    userByIdMap.set(u.id, u);
+    if (u.username) {
+      userByUsernameMap.set(String(u.username).toLowerCase(), u);
+    }
+    if (Array.isArray(u._previous_usernames)) {
+      u._previous_usernames.forEach((prev: string) => {
+        userByUsernameMap.set(String(prev).toLowerCase(), u);
+      });
+    }
+  });
+
+  const tCommon = getTranslations().common;
+
+  return rawShifts
+    .filter((row) => Number(row.hours ?? 1) > 0)
+    .map((row) => {
+      const point = findEffectivePoint(effectivePoints, row.point_code);
+      const pointId = point?.id || row.point_code;
+      const pointCode = point?.code || row.point_code;
+      const pointName = point?.name || pointCode;
+
+      const userRow =
+        (row.user_id && userByIdMap.get(row.user_id)) ||
+        (row.username && userByUsernameMap.get(String(row.username).toLowerCase())) ||
+        undefined;
+      const userMeta = userRow ? parseUserMetadata(userRow) : undefined;
+      const employeeName = userMeta?.name || row.username || tCommon.employee;
+      const username = userRow?.username || row.username || '';
+      const roleTitle = userMeta?.role_title || tCommon.employee;
+      const currency = normalizeCurrency(userMeta?.currency);
+
+      const startTime = formatTimeHHMM(row.start_time);
+      const endTime = formatTimeHHMM(row.end_time);
+      const hours =
+        row.hours !== null && row.hours !== undefined
+          ? Number(row.hours)
+          : calculateHoursWorked(startTime, endTime);
+      const hourlyRate = Number(row.hourly_rate || userMeta?.hourly_rate || 350);
+      const isActual = row.tips !== null && row.tips !== undefined;
+
+      if (isActual) {
+        const tips = Number(row.tips || 0);
+        let savedShiftMeta: any = null;
+        try {
+          if (typeof window !== 'undefined' && window.localStorage) {
+            const cached =
+              localStorage.getItem(`chaspik_shift_meta_${row.id}`) ||
+              localStorage.getItem(`chaspik_shift_meta_${row.shift_date}_${row.user_id}`) ||
+              localStorage.getItem(`chaspik_shift_meta_${row.shift_date}_${row.username}`);
+            if (cached) savedShiftMeta = JSON.parse(cached);
+          }
+        } catch {}
+
+        const rateType = normalizeRateType(savedShiftMeta?.rate_type || userMeta?.default_rate_type);
+        const shiftFlatRate = savedShiftMeta?.shift_flat_rate ?? userMeta?.shift_flat_rate ?? 0;
+        const salesPercent = savedShiftMeta?.sales_percent ?? userMeta?.sales_percent ?? 0;
+        const sharedSalesPercent = savedShiftMeta?.shared_sales_percent ?? userMeta?.shared_sales_percent ?? 0;
+        const personalSales = savedShiftMeta?.personal_sales ?? 0;
+        const sharedSales = savedShiftMeta?.shared_sales ?? 0;
+
+        const breakdown = calculateShiftBreakdown({
+          hoursWorked: hours,
+          rateType,
+          hourlyRate,
+          shiftFlatRate,
+          salesPercent,
+          personalSales,
+          sharedSalesPercent,
+          sharedSales,
+          tips,
+          currency,
+        });
+
+        const actualShift: Shift = {
+          id: row.id,
+          user_id: userRow?.id || row.user_id || username,
+          workplace_id: pointId,
+          workplace_code: pointCode,
+          workplace_name: pointName,
+          currency,
+          date: row.shift_date,
+          is_day_off: 0,
+          start_time: startTime,
+          end_time: endTime,
+          hours_worked: hours,
+          rate_type: rateType,
+          hourly_rate: hourlyRate,
+          shift_flat_rate: shiftFlatRate,
+          sales_percent: salesPercent,
+          personal_sales: personalSales,
+          shared_sales_percent: sharedSalesPercent,
+          shared_sales: sharedSales,
+          base_earned: breakdown.baseEarned,
+          personal_sales_earned: breakdown.personalPercentEarned,
+          shared_sales_earned: breakdown.sharedPercentEarned,
+          tips,
+          total_earned: breakdown.totalEarned,
+          comment: savedShiftMeta?.comment || '',
+          user_name: employeeName,
+          role_title: roleTitle,
+          created_at: row.created_at,
+          updated_at: row.created_at,
+        };
+
+        return {
+          id: row.id,
+          kind: 'actual' as const,
+          point_id: pointId,
+          point_code: pointCode,
+          point_name: pointName,
+          user_id: actualShift.user_id,
+          username,
+          employee_name: employeeName,
+          role_title: roleTitle,
+          date: row.shift_date,
+          start_time: startTime,
+          end_time: endTime,
+          hours_worked: hours,
+          earned: breakdown.totalEarned,
+          tips,
+          currency,
+          on_market: Boolean(row.on_market),
+          is_fixed: Boolean(row.is_fixed),
+          actualShift,
+        };
+      }
+
+      const rateType = normalizeRateType(userMeta?.default_rate_type);
+      const shiftFlatRate = userMeta?.shift_flat_rate ?? 0;
+      const salesPercent = userMeta?.sales_percent ?? 0;
+      const sharedSalesPercent = userMeta?.shared_sales_percent ?? 0;
+
+      const plannedEarned = calculatePlannedEarned({
+        hoursWorked: hours,
+        rateType,
+        hourlyRate,
+        shiftFlatRate,
+        salesPercent,
+        plannedSales: 0,
+        sharedSalesPercent,
+        plannedSharedSales: 0,
+      });
+
+      const plannedShift: PlannedShift = {
+        id: row.id,
+        user_id: userRow?.id || row.user_id || username,
+        workplace_id: pointId,
+        workplace_code: pointCode,
+        workplace_name: pointName,
+        currency,
+        date: row.shift_date,
+        is_day_off: 0,
+        start_time: startTime,
+        end_time: endTime,
+        hours_worked: hours,
+        planned_earned: plannedEarned,
+        swap_status: row.on_market ? 'seeking_swap' : 'none',
+        swap_note: row.on_market ? getTranslations().calendar.seekingSwapShort : undefined,
+        comment: '',
+        user_name: employeeName,
+        role_title: roleTitle,
+        default_rate_type: rateType,
+        rate_type: rateType,
+        hourly_rate: hourlyRate,
+        shift_flat_rate: shiftFlatRate,
+        sales_percent: salesPercent,
+        shared_sales_percent: sharedSalesPercent,
+        schedule_type: row.is_fixed ? 'fixed' : 'weekly',
+        created_at: row.created_at,
+        updated_at: row.created_at,
+      };
+
+      return {
+        id: row.id,
+        kind: 'planned' as const,
+        point_id: pointId,
+        point_code: pointCode,
+        point_name: pointName,
+        user_id: plannedShift.user_id,
+        username,
+        employee_name: employeeName,
+        role_title: roleTitle,
+        date: row.shift_date,
+        start_time: startTime,
+        end_time: endTime,
+        hours_worked: hours,
+        earned: plannedEarned,
+        tips: 0,
+        currency,
+        on_market: Boolean(row.on_market),
+        is_fixed: Boolean(row.is_fixed),
+        plannedShift,
+      };
+    });
+}
+

@@ -15,6 +15,7 @@ import { pluralize } from '../lib/i18n';
 import confetti from 'canvas-confetti';
 
 export interface PlannedShiftSavePayload {
+  shift_id?: string;
   date: string;
   target_user_id: string;
   is_day_off: number;
@@ -94,7 +95,9 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
   const [scheduleMode, setScheduleMode] = useState<ScheduleMode>(
     currentUser?.schedule_mode || 'weekly'
   );
-  const currentCurrencySymbol = getCurrencySymbol(currentUser?.currency);
+  const currentCurrencySymbol = getCurrencySymbol(
+    isSuperadmin ? teamMembers[0]?.currency || currentUser?.currency : currentUser?.currency
+  );
 
   // Offset for Week View
   const [weekOffset, setWeekOffset] = useState(0);
@@ -285,30 +288,32 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
   const activeFixedShifts = plannedShifts;
   const hasWeeklyDraftChanges = draftAdditions.length > 0 || draftDeletedIds.length > 0;
 
-  // Calculate planned earnings for active user on viewing week (Weekly View)
+  // Calculate planned earnings for active user (or full team in superadmin mode) on viewing week (Weekly View)
   const viewingWeekDates = new Set(weekDays.map((w) => w.dateStr));
   let userWeekPlannedEarnings = 0;
   let userWeekPlannedHours = 0;
 
   activeWeeklyShifts.forEach((ps) => {
-    if (isUserOwnShift(ps, currentUser) && viewingWeekDates.has(ps.date) && !ps.is_day_off) {
+    if ((isSuperadmin || isUserOwnShift(ps, currentUser)) && viewingWeekDates.has(ps.date) && !ps.is_day_off) {
       userWeekPlannedEarnings += ps.planned_earned || 0;
       userWeekPlannedHours += ps.hours_worked || 0;
     }
   });
+  userWeekPlannedHours = Math.round(userWeekPlannedHours * 10) / 10;
 
-  // Calculate planned earnings for active user on viewing month (Fixed View)
+  // Calculate planned earnings for active user (or full team in superadmin mode) on viewing month (Fixed View)
   let userMonthPlannedEarnings = 0;
   let userMonthPlannedHours = 0;
   let userMonthPlannedShiftsCount = 0;
 
   activeFixedShifts.forEach((ps) => {
-    if (isUserOwnShift(ps, currentUser) && ps.date.startsWith(currentMonthStr) && !ps.is_day_off) {
+    if ((isSuperadmin || isUserOwnShift(ps, currentUser)) && ps.date.startsWith(currentMonthStr) && !ps.is_day_off) {
       userMonthPlannedEarnings += ps.planned_earned || 0;
       userMonthPlannedHours += ps.hours_worked || 0;
       userMonthPlannedShiftsCount += 1;
     }
   });
+  userMonthPlannedHours = Math.round(userMonthPlannedHours * 10) / 10;
 
   // Calculate month grid cells for Fixed Month View
   const gridYear = monthDate.getFullYear();
@@ -1172,7 +1177,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
             <div>
               <div className="text-xs text-blue-800 dark:text-blue-300 font-bold flex items-center gap-1">
                 <Sparkles className="w-3.5 h-3.5 text-blue-500" />
-                {t.teamSchedule.weekPlanSalaryTitle}
+                {isSuperadmin ? t.teamSchedule.weekPointPlanTitle : t.teamSchedule.weekPlanSalaryTitle}
               </div>
               <div className="text-xs text-blue-600 dark:text-blue-400 mt-0.5">
                 {userWeekPlannedHours}{t.common.hoursShort} {t.teamSchedule.hoursScheduledSuffix}
@@ -1436,6 +1441,28 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                                         : t.teamSchedule.withdrawSwapBtn}
                                     </span>
                                   </button>
+                                ) : isSuperadmin ? (
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCancelSwapWithFeedback(shift.id)}
+                                      disabled={isSwapping === shift.id}
+                                      className="flex-1 py-1.5 px-2 text-xs font-semibold rounded-lg bg-neutral-200 dark:bg-neutral-700 text-gray-800 dark:text-gray-200 hover:bg-neutral-300 transition cursor-pointer"
+                                    >
+                                      <span>
+                                        {isSwapping === shift.id
+                                          ? t.teamSchedule.withdrawingSwapBtn
+                                          : t.teamSchedule.withdrawSwapBtn}
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenAddModal(day.dateStr, shift)}
+                                      className="flex-1 py-1.5 px-2 text-xs font-bold rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white transition cursor-pointer"
+                                    >
+                                      {t.teamSchedule.reassignShiftBtn}
+                                    </button>
+                                  </div>
                                 ) : (
                                   <button
                                     onClick={() => handleTakeSwapWithFeedback(shift.id)}
@@ -1453,7 +1480,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                               </div>
                             )}
 
-                            {!isPendingDelete && draftStatus === 'clean' && isOwn && !isSwap && (
+                            {!isPendingDelete && draftStatus === 'clean' && (isOwn || isSuperadmin) && !isSwap && (
                               <div
                                 className="mt-2 pt-1 flex justify-end"
                                 onClick={(e) => e.stopPropagation()}
@@ -1536,7 +1563,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
             <div>
               <div className="text-xs text-blue-800 dark:text-blue-300 font-bold flex items-center gap-1">
                 <Sparkles className="w-3.5 h-3.5 text-blue-500" />
-                {t.teamSchedule.monthPlanSalaryPrefix}{' '}
+                {isSuperadmin ? t.teamSchedule.monthPointPlanPrefix : t.teamSchedule.monthPlanSalaryPrefix}{' '}
                 {lang === 'en'
                   ? t.dates.monthsNominative[gridMonth]
                   : t.dates.monthsNominative[gridMonth].toLowerCase()}
@@ -1887,6 +1914,32 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                                   : t.teamSchedule.withdrawSwapBtn}
                               </span>
                             </button>
+                          ) : isSuperadmin ? (
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={isSwapping === shift.id}
+                                onClick={() => handleCancelSwapWithFeedback(shift.id)}
+                                className="flex-1 py-2 px-2 bg-neutral-800 text-amber-300 font-bold text-xs rounded-xl hover:bg-neutral-700 flex items-center justify-center gap-1 transition cursor-pointer"
+                              >
+                                <span>
+                                  {isSwapping === shift.id
+                                    ? t.teamSchedule.withdrawingSwapBtn
+                                    : t.teamSchedule.withdrawSwapBtn}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const dateForEdit = selectedMonthDate;
+                                  setSelectedMonthDate(null);
+                                  handleOpenAddModal(dateForEdit, shift);
+                                }}
+                                className="flex-1 py-2 px-2 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1 transition cursor-pointer"
+                              >
+                                {t.teamSchedule.reassignShiftBtn}
+                              </button>
+                            </div>
                           ) : (
                             <button
                               type="button"
@@ -1916,7 +1969,7 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                             {t.teamSchedule.editTimeLink}
                           </button>
 
-                          {isOwn && (
+                          {(isOwn || isSuperadmin) && (
                             <button
                               type="button"
                               disabled={isSwapping === shift.id}

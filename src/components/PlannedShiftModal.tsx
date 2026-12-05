@@ -11,10 +11,12 @@ interface PlannedShiftModalProps {
   dateStr: string; // YYYY-MM-DD
   existingPlannedShift?: PlannedShift;
   initialUserId?: string;
+  allowDateChange?: boolean;
   currentUser: User | null;
   teamMembers: User[];
   onClose: () => void;
   onSave: (data: {
+    shift_id?: string;
     date: string;
     target_user_id: string;
     is_day_off: number;
@@ -37,6 +39,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
   dateStr,
   existingPlannedShift,
   initialUserId,
+  allowDateChange = false,
   currentUser,
   teamMembers,
   onClose,
@@ -44,13 +47,31 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
   onDelete,
 }) => {
   const { locale, t } = useLanguage();
-  const resolveDefaultUserId = () => {
-    if (existingPlannedShift?.user_id) return existingPlannedShift.user_id;
-    if (initialUserId && teamMembers.some((m) => m.id === initialUserId)) return initialUserId;
-    if (currentUser?.id && teamMembers.some((m) => m.id === currentUser.id)) return currentUser.id;
-    return teamMembers[0]?.id || currentUser?.id || '';
+  const selectableTeamMembers = teamMembers.filter(
+    (m) => !m.is_superadmin && m.username?.toLowerCase() !== 'admin'
+  );
+
+  const resolveMemberIdForShift = (shift?: PlannedShift): string | undefined => {
+    if (!shift) return undefined;
+    const byId = selectableTeamMembers.find(
+      (m) =>
+        m.id === shift.user_id ||
+        (m.username && m.username.toLowerCase() === String(shift.user_id || '').toLowerCase()) ||
+        (shift.user_name &&
+          ((m.username && m.username.toLowerCase() === shift.user_name.toLowerCase()) ||
+            (m.name && m.name.toLowerCase() === shift.user_name.toLowerCase())))
+    );
+    return byId?.id || shift.user_id;
   };
 
+  const resolveDefaultUserId = () => {
+    if (existingPlannedShift) return resolveMemberIdForShift(existingPlannedShift) || '';
+    if (initialUserId && selectableTeamMembers.some((m) => m.id === initialUserId)) return initialUserId;
+    if (currentUser?.id && selectableTeamMembers.some((m) => m.id === currentUser.id)) return currentUser.id;
+    return selectableTeamMembers[0]?.id || (!currentUser?.is_superadmin ? currentUser?.id : '') || '';
+  };
+
+  const [activeDateStr, setActiveDateStr] = useState<string>(dateStr);
   const [selectedUserId, setSelectedUserId] = useState<string>(resolveDefaultUserId);
   const [isDayOff, setIsDayOff] = useState<boolean>(
     existingPlannedShift?.is_day_off === 1
@@ -152,15 +173,17 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     setSaveError('');
+    setActiveDateStr(dateStr);
 
     if (existingPlannedShift) {
-      setSelectedUserId(existingPlannedShift.user_id);
+      const resolvedUid = resolveMemberIdForShift(existingPlannedShift) || existingPlannedShift.user_id;
+      setSelectedUserId(resolvedUid);
       setIsDayOff(existingPlannedShift.is_day_off === 1);
       setStartTime(existingPlannedShift.start_time || '12:00');
       setEndTime(existingPlannedShift.end_time || '00:00');
       setComment(existingPlannedShift.comment || '');
 
-      const userObj = findUserObj(existingPlannedShift.user_id);
+      const userObj = findUserObj(resolvedUid);
       const rates = extractRates(userObj, existingPlannedShift);
       setRateType(rates.resolvedType);
       setHourlyRate(rates.resolvedHourly);
@@ -170,10 +193,10 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
       setIsRateOverridden(false);
     } else {
       const targetId =
-        (initialUserId && teamMembers.some((m) => m.id === initialUserId) ? initialUserId : '') ||
-        (currentUser?.id && teamMembers.some((m) => m.id === currentUser.id) ? currentUser.id : '') ||
-        teamMembers[0]?.id ||
-        currentUser?.id ||
+        (initialUserId && selectableTeamMembers.some((m) => m.id === initialUserId) ? initialUserId : '') ||
+        (currentUser?.id && selectableTeamMembers.some((m) => m.id === currentUser.id) ? currentUser.id : '') ||
+        selectableTeamMembers[0]?.id ||
+        (!currentUser?.is_superadmin ? currentUser?.id : '') ||
         '';
       setSelectedUserId(targetId);
       setIsDayOff(false);
@@ -220,12 +243,12 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
     setIsRateOverridden(false);
   };
 
-  const isSelectedCurrentUser = !selectedUserId || selectedUserId === currentUser?.id;
+  const isSelectedCurrentUser = !currentUser?.is_superadmin && (!selectedUserId || selectedUserId === currentUser?.id);
   const targetUser = findUserObj(selectedUserId);
   const targetUserName = isSelectedCurrentUser ? t.common.you : (targetUser?.name || t.common.employee);
   const currencySymbol = getCurrencySymbol(targetUser?.currency || existingPlannedShift?.currency || currentUser?.currency);
 
-  const [pY, pM, pD] = dateStr.split('-').map(Number);
+  const [pY, pM, pD] = (activeDateStr || dateStr).split('-').map(Number);
   const dayNumber = pD || 1;
   const monthName = t.dates.monthsGenitive[(pM || 1) - 1] || '';
 
@@ -276,12 +299,18 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
 
   const handleSave = async () => {
     setSaveError('');
+    if (!selectedUserId) {
+      setSaveError(t.plannedShiftModal.selectEmployeeError);
+      triggerHaptic('error');
+      return;
+    }
     try {
       setIsSaving(true);
       triggerHaptic('medium');
 
       await onSave({
-        date: dateStr,
+        shift_id: existingPlannedShift?.id,
+        date: activeDateStr || dateStr,
         target_user_id: selectedUserId,
         is_day_off: isDayOff ? 1 : 0,
         start_time: startTime,
@@ -340,27 +369,46 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
         </div>
 
         {/* Employee Selection */}
-        <div className="mt-4">
-          <label className="text-xs font-semibold text-neutral-400 block mb-1.5">
-            {t.plannedShiftModal.employeeLabel}
-          </label>
-          <div className="relative">
-            <select
-              value={selectedUserId}
-              onChange={(e) => {
-                triggerHaptic('light');
-                handleUserChange(e.target.value);
-              }}
-              className="w-full bg-neutral-800 text-white text-xs font-semibold p-3 rounded-xl border border-neutral-700 appearance-none focus:outline-none focus:border-blue-500"
-            >
-              {teamMembers.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name} ({m.role_title || t.common.employee}) {m.id === currentUser?.id ? `— (${t.common.you})` : ''}
-                </option>
-              ))}
-            </select>
-            <UserIcon className="w-4 h-4 text-neutral-400 absolute right-3 top-3.5 pointer-events-none" />
+        <div className="mt-4 space-y-3">
+          <div>
+            <label className="text-xs font-semibold text-neutral-400 block mb-1.5">
+              {t.plannedShiftModal.employeeLabel}
+            </label>
+            <div className="relative">
+              <select
+                value={selectedUserId}
+                onChange={(e) => {
+                  triggerHaptic('light');
+                  handleUserChange(e.target.value);
+                }}
+                className="w-full bg-neutral-800 text-white text-xs font-semibold p-3 rounded-xl border border-neutral-700 appearance-none focus:outline-none focus:border-blue-500"
+              >
+                {selectableTeamMembers.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} ({m.role_title || t.common.employee}) {!currentUser?.is_superadmin && m.id === currentUser?.id ? `— (${t.common.you})` : ''}
+                  </option>
+                ))}
+              </select>
+              <UserIcon className="w-4 h-4 text-neutral-400 absolute right-3 top-3.5 pointer-events-none" />
+            </div>
           </div>
+
+          {allowDateChange && (
+            <div>
+              <label className="text-xs font-semibold text-neutral-400 flex items-center gap-1.5 mb-1.5">
+                <Calendar className="w-3.5 h-3.5 text-blue-400" />
+                <span>{t.plannedShiftModal.dateInputLabel}</span>
+              </label>
+              <input
+                type="date"
+                value={activeDateStr}
+                onChange={(e) => {
+                  if (e.target.value) setActiveDateStr(e.target.value);
+                }}
+                className="w-full bg-neutral-800 text-white text-xs font-mono font-bold p-2.5 rounded-xl border border-neutral-700 focus:outline-none focus:border-blue-500"
+              />
+            </div>
+          )}
         </div>
 
         {/* Day off vs Shift Toggle */}
