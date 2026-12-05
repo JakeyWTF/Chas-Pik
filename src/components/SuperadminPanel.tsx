@@ -30,6 +30,7 @@ import { CurrencyCode, PlannedShift, PointOverview, RateType, Shift, SuperadminS
 import {
   fetchAllPointsForSuperadmin,
   updatePointBySuperadmin,
+  deletePointBySuperadmin,
   fetchAllUsersForSuperadmin,
   updateUserBySuperadmin,
   fetchAllShiftsForSuperadmin,
@@ -55,6 +56,7 @@ export type { PointOverview };
 interface SuperadminPanelProps {
   onSelectPoint: (point: { id: string; code: string; name: string }) => void;
   onPointUpdated?: (point: { id: string; code: string; name: string }) => void;
+  onPointDeleted?: (point: { id: string; code: string; name: string }) => void;
   onUserUpdated?: (user: User) => void;
   onShiftsUpdated?: () => void;
   onLogout: () => void;
@@ -65,6 +67,7 @@ interface SuperadminPanelProps {
 export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
   onSelectPoint,
   onPointUpdated,
+  onPointDeleted,
   onUserUpdated,
   onShiftsUpdated,
   onLogout,
@@ -134,6 +137,11 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
   const [editPointPin, setEditPointPin] = useState('');
   const [editPointError, setEditPointError] = useState('');
   const [isSavingPoint, setIsSavingPoint] = useState(false);
+
+  // Delete Point Confirmation Modal state
+  const [deletingPoint, setDeletingPoint] = useState<PointOverview | null>(null);
+  const [isDeletingPoint, setIsDeletingPoint] = useState(false);
+  const [deletePointError, setDeletePointError] = useState('');
 
   // Edit User Modal state
   const [editingUser, setEditingUser] = useState<User | null>(null);
@@ -276,6 +284,49 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
       setEditPointError(err.message || t.superadmin.savePointError);
     } finally {
       setIsSavingPoint(false);
+    }
+  };
+
+  const openDeletePointModal = (point: PointOverview, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    triggerHaptic('light');
+    setDeletePointError('');
+    setDeletingPoint(point);
+  };
+
+  const handleConfirmDeletePoint = async () => {
+    if (!deletingPoint || isDeletingPoint) return;
+    setDeletePointError('');
+    setIsDeletingPoint(true);
+    triggerHaptic('medium');
+
+    try {
+      const deleted = await deletePointBySuperadmin(deletingPoint.id);
+      triggerHaptic('success');
+      setDeletingPoint(null);
+      if (editingPoint?.id === deleted.id) {
+        setEditingPoint(null);
+      }
+      if (selectedPointFilter.toUpperCase() === deleted.code.toUpperCase()) {
+        setSelectedPointFilter('ALL');
+      }
+      if (shiftPointFilter.toUpperCase() === deleted.code.toUpperCase()) {
+        setShiftPointFilter('ALL');
+        setShiftUserFilter('ALL');
+      }
+      await Promise.all([loadPoints(), loadUsers(), loadShifts(shiftMonth)]);
+      if (onPointDeleted) {
+        onPointDeleted(deleted);
+      }
+      showToast(
+        'success',
+        `${t.superadmin.pointDeletedToastPrefix} «${deleted.name}» (${deleted.code}) ${t.superadmin.pointDeletedToastSuffix}`
+      );
+    } catch (err: any) {
+      triggerHaptic('error');
+      setDeletePointError(err?.message || t.superadmin.deletePointError);
+    } finally {
+      setIsDeletingPoint(false);
     }
   };
 
@@ -1045,6 +1096,16 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                               <Users className="w-3 h-3" />
                               <span>{t.superadmin.peopleBtn}</span>
                             </button>
+
+                            <button
+                              type="button"
+                              onClick={(e) => openDeletePointModal(point, e)}
+                              className="p-1.5 rounded-xl border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-400 transition cursor-pointer active:scale-95"
+                              title={t.superadmin.deletePointTitleAttr}
+                              aria-label={t.superadmin.deletePointTitleAttr}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
                         </div>
 
@@ -1615,34 +1676,165 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                 </p>
               </div>
 
-              <div className="pt-2 pb-2 flex items-center gap-2.5">
+              <div className="pt-2 pb-1 space-y-2.5">
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={isSavingPoint}
+                    onClick={() => setEditingPoint(null)}
+                    className="flex-1 py-3 rounded-xl border border-gray-200 dark:border-neutral-700 text-xs font-bold text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-neutral-800 transition cursor-pointer"
+                  >
+                    {t.common.cancel}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingPoint}
+                    className="flex-[2] py-3 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-lg shadow-purple-600/20 flex items-center justify-center gap-2 transition cursor-pointer"
+                  >
+                    {isSavingPoint ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>{t.common.saving}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check className="w-4 h-4" />
+                        <span>{t.superadmin.savePointBtn}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   disabled={isSavingPoint}
-                  onClick={() => setEditingPoint(null)}
-                  className="flex-1 py-3 rounded-xl border border-gray-200 dark:border-neutral-700 text-xs font-bold text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-neutral-800 transition cursor-pointer"
+                  onClick={() => {
+                    const target = editingPoint;
+                    setEditingPoint(null);
+                    if (target) openDeletePointModal(target);
+                  }}
+                  className="w-full py-2.5 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{t.superadmin.deletePointBtn}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Confirm Delete Point */}
+      {deletingPoint && (
+        <div
+          className="fixed inset-0 z-[110] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto overscroll-contain"
+          onClick={() => !isDeletingPoint && setDeletingPoint(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-neutral-900 rounded-t-3xl sm:rounded-3xl shadow-2xl border border-rose-100 dark:border-rose-950/70 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-gray-100 dark:border-neutral-800 flex items-center justify-between">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center flex-shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-base font-extrabold text-gray-900 dark:text-white truncate">
+                    {t.superadmin.deletePointModalTitle}
+                  </h2>
+                  <p className="text-[11px] text-gray-400 font-mono truncate">
+                    {deletingPoint.name} ({deletingPoint.code})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isDeletingPoint}
+                onClick={() => setDeletingPoint(null)}
+                className="p-2 rounded-xl text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-neutral-800 transition cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 pb-7 space-y-4">
+              {deletePointError && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                  <span className="whitespace-pre-line break-words">{deletePointError}</span>
+                </div>
+              )}
+
+              <div className="p-3.5 rounded-2xl bg-gray-50 dark:bg-neutral-800/70 border border-gray-100 dark:border-neutral-800 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-extrabold text-gray-900 dark:text-white truncate">
+                    {deletingPoint.name}
+                  </span>
+                  <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-lg bg-purple-100 dark:bg-purple-950/70 text-purple-700 dark:text-purple-300 flex-shrink-0">
+                    {deletingPoint.code}
+                  </span>
+                </div>
+                <div className="flex items-center gap-4 text-xs font-semibold text-gray-500 dark:text-gray-400">
+                  <span className="flex items-center gap-1">
+                    <Users className="w-3.5 h-3.5 text-blue-500" />
+                    {deletingPoint.users_count}{' '}
+                    {pluralize(lang, deletingPoint.users_count, {
+                      ruOne: t.plurals.personOne,
+                      ruFew: t.plurals.personFew,
+                      ruMany: t.plurals.personMany,
+                      enOne: t.plurals.personOne,
+                      enMany: t.plurals.personMany,
+                    })}
+                  </span>
+                  <span className="flex items-center gap-1">
+                    <CalendarDays className="w-3.5 h-3.5 text-emerald-500" />
+                    {deletingPoint.shifts_count}{' '}
+                    {pluralize(lang, deletingPoint.shifts_count, {
+                      ruOne: t.plurals.shiftOne,
+                      ruFew: t.plurals.shiftFew,
+                      ruMany: t.plurals.shiftMany,
+                      enOne: t.plurals.shiftOne,
+                      enMany: t.plurals.shiftMany,
+                    })}
+                  </span>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 text-xs font-semibold text-rose-700 dark:text-rose-300 flex items-start gap-2.5 leading-relaxed">
+                <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5 text-rose-500" />
+                <span>{t.superadmin.deletePointWarning}</span>
+              </div>
+
+              <div className="pt-1 flex items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={isDeletingPoint}
+                  onClick={() => setDeletingPoint(null)}
+                  className="flex-1 py-3 rounded-xl border border-gray-200 dark:border-neutral-700 text-xs font-bold text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-neutral-800 transition cursor-pointer disabled:opacity-50"
                 >
                   {t.common.cancel}
                 </button>
                 <button
-                  type="submit"
-                  disabled={isSavingPoint}
-                  className="flex-[2] py-3 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-lg shadow-purple-600/20 flex items-center justify-center gap-2 transition cursor-pointer"
+                  type="button"
+                  disabled={isDeletingPoint}
+                  onClick={handleConfirmDeletePoint}
+                  className="flex-[1.5] py-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-lg shadow-rose-600/20 flex items-center justify-center gap-2 transition cursor-pointer"
                 >
-                  {isSavingPoint ? (
+                  {isDeletingPoint ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>{t.common.saving}</span>
+                      <span>{t.superadmin.deletingPointBtn}</span>
                     </>
                   ) : (
                     <>
-                      <Check className="w-4 h-4" />
-                      <span>{t.superadmin.savePointBtn}</span>
+                      <Trash2 className="w-4 h-4" />
+                      <span>{t.superadmin.deletePointConfirmBtn}</span>
                     </>
                   )}
                 </button>
               </div>
-            </form>
+            </div>
           </div>
         </div>
       )}

@@ -3755,6 +3755,122 @@ export async function updatePointBySuperadmin(params: {
 }
 
 /**
+ * Superadmin service: Permanently delete a point along with its shifts and non-superadmin users
+ */
+export async function deletePointBySuperadmin(
+  pointId: string
+): Promise<{ id: string; code: string; name: string }> {
+  const tErr = getTranslations().errors;
+  const effectivePoints = await fetchEffectivePoints();
+  const targetPoint = findEffectivePoint(effectivePoints, pointId);
+
+  if (!targetPoint) {
+    throw new Error(tErr.pointNotFoundInDb);
+  }
+
+  const queryCodes = getPointQueryCodes(targetPoint);
+
+  // 1. Collect all non-superadmin user rows associated with this point
+  let nonSuperadminUserIds: string[] = [];
+  if (queryCodes.length > 0) {
+    const { data: pointUsers, error: fetchUsersErr } = await supabase
+      .from('users')
+      .select('id, username, role')
+      .in('point_code', queryCodes);
+
+    if (fetchUsersErr) {
+      throw new Error(
+        formatSupabaseWriteError(tErr.actionDeletePoint, fetchUsersErr, undefined, 'users')
+      );
+    }
+
+    nonSuperadminUserIds = (pointUsers || [])
+      .filter((u) => !isSuperadminAccountRow(u))
+      .map((u) => u.id)
+      .filter(Boolean);
+  }
+
+  // 2. Delete shifts linked by point_code
+  if (queryCodes.length > 0) {
+    const { error: delShiftsByPointErr } = await supabase
+      .from('shifts')
+      .delete()
+      .in('point_code', queryCodes);
+
+    if (delShiftsByPointErr) {
+      throw new Error(
+        formatSupabaseWriteError(tErr.actionDeletePoint, delShiftsByPointErr, undefined, 'shifts')
+      );
+    }
+  }
+
+  // 3. Also delete shifts linked via user_id FK for those employees (handles case/legacy mismatches)
+  if (nonSuperadminUserIds.length > 0) {
+    const { error: delShiftsByUserErr } = await supabase
+      .from('shifts')
+      .delete()
+      .in('user_id', nonSuperadminUserIds);
+
+    if (delShiftsByUserErr) {
+      throw new Error(
+        formatSupabaseWriteError(tErr.actionDeletePoint, delShiftsByUserErr, undefined, 'shifts')
+      );
+    }
+
+    // 4. Delete non-superadmin users of this point
+    const { error: delUsersErr } = await supabase
+      .from('users')
+      .delete()
+      .in('id', nonSuperadminUserIds);
+
+    if (delUsersErr) {
+      throw new Error(
+        formatSupabaseWriteError(tErr.actionDeletePoint, delUsersErr, undefined, 'users')
+      );
+    }
+  }
+
+  // 5. Best-effort cleanup of any residual __ptmeta_* rows
+  if (queryCodes.length > 0) {
+    try {
+      await supabase
+        .from('users')
+        .delete()
+        .in('point_code', queryCodes)
+        .like('username', '__ptmeta_%');
+    } catch {
+      // Non-blocking cleanup
+    }
+  }
+
+  // 6. Delete the point row itself
+  const { data: deletedPoints, error: delPointErr } = await supabase
+    .from('points')
+    .delete()
+    .eq('id', targetPoint.id)
+    .select();
+
+  if (delPointErr || !deletedPoints || deletedPoints.length === 0) {
+    throw new Error(
+      formatSupabaseWriteError(
+        tErr.actionDeletePoint,
+        delPointErr,
+        deletedPoints?.length ?? 0,
+        'points'
+      )
+    );
+  }
+
+  clearLegacyUserLocalCaches();
+
+  return {
+    id: targetPoint.id,
+    code: targetPoint.code,
+    name: targetPoint.name,
+  };
+}
+
+/**
  * Superadmin service: Fetch all employees/users across all points or filtered by point ID/code
  */
 export async function fetchAllUsersForSuperadmin(pointFilterIdOrCode?: string): Promise<User[]> {

@@ -986,6 +986,50 @@ export default function App() {
     }
   };
 
+  const handleSuperadminPointDeleted = (point: { id: string; code: string; name: string }) => {
+    let matchesStored = false;
+    try {
+      const savedPointStr = localStorage.getItem('chaspik_superadmin_selected_point');
+      if (savedPointStr) {
+        const parsed = JSON.parse(savedPointStr);
+        if (
+          parsed?.id === point.id ||
+          String(parsed?.code || '').toUpperCase() === point.code.toUpperCase()
+        ) {
+          matchesStored = true;
+        }
+      }
+      if (localStorage.getItem('point_id') === point.id) {
+        matchesStored = true;
+      }
+    } catch {
+      matchesStored = true;
+    }
+
+    const matchesCurrent =
+      currentUser?.is_superadmin &&
+      (currentUser.workplace_id === point.id ||
+        String(currentUser.workplace_code || '').toUpperCase() === point.code.toUpperCase());
+
+    if (matchesCurrent || matchesStored) {
+      try {
+        localStorage.removeItem('chaspik_superadmin_selected_point');
+        localStorage.removeItem('point_id');
+      } catch {
+        // Ignore storage errors
+      }
+      setCurrentUser(null);
+      setMyShifts([]);
+      setAllPointShifts([]);
+      setPlannedShifts([]);
+      setTeamMembers([]);
+      setStats({ totalEarned: 0, totalHours: 0, shiftsCount: 0 });
+      setAllPointStats({ totalEarned: 0, totalHours: 0, shiftsCount: 0 });
+      setPlanStats({ plannedTotalEarned: 0, plannedTotalHours: 0, plannedShiftsCount: 0 });
+      setIsSuperadminOverviewOpen(true);
+    }
+  };
+
   const handleSuperadminLogout = () => {
     try {
       sessionStorage.setItem('chaspik_manual_logout', '1');
@@ -1161,6 +1205,7 @@ export default function App() {
         key="superadmin-panel-view"
         onSelectPoint={handleSuperadminSelectPoint}
         onPointUpdated={handleSuperadminPointUpdated}
+        onPointDeleted={handleSuperadminPointDeleted}
         onUserUpdated={() => {
           void refreshWorkspaceData();
         }}
