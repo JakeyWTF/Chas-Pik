@@ -248,6 +248,25 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
   const targetUserName = isSelectedCurrentUser ? t.common.you : (targetUser?.name || t.common.employee);
   const currencySymbol = getCurrencySymbol(targetUser?.currency || existingPlannedShift?.currency || currentUser?.currency);
 
+  const isExistingShiftOwn = Boolean(
+    existingPlannedShift &&
+      currentUser &&
+      !currentUser.is_superadmin &&
+      (existingPlannedShift.user_id === currentUser.id ||
+        (!selectableTeamMembers.some(
+          (m) => m.id === existingPlannedShift.user_id && m.id !== currentUser.id
+        ) &&
+          ((currentUser.username &&
+            (existingPlannedShift.user_id?.trim().toLowerCase() ===
+              currentUser.username.trim().toLowerCase() ||
+              existingPlannedShift.user_name?.trim().toLowerCase() ===
+                currentUser.username.trim().toLowerCase())) ||
+            (currentUser.name &&
+              existingPlannedShift.user_name?.trim().toLowerCase() ===
+                currentUser.name.trim().toLowerCase()))))
+  );
+  const canDeleteExisting = Boolean(currentUser?.is_superadmin || isExistingShiftOwn);
+
   const [pY, pM, pD] = (activeDateStr || dateStr).split('-').map(Number);
   const dayNumber = pD || 1;
   const monthName = t.dates.monthsGenitive[(pM || 1) - 1] || '';
@@ -377,11 +396,12 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
             <div className="relative">
               <select
                 value={selectedUserId}
+                disabled={Boolean(existingPlannedShift && !canDeleteExisting)}
                 onChange={(e) => {
                   triggerHaptic('light');
                   handleUserChange(e.target.value);
                 }}
-                className="w-full bg-neutral-800 text-white text-xs font-semibold p-3 rounded-xl border border-neutral-700 appearance-none focus:outline-none focus:border-blue-500"
+                className="w-full bg-neutral-800 text-white text-xs font-semibold p-3 rounded-xl border border-neutral-700 appearance-none focus:outline-none focus:border-blue-500 disabled:opacity-70 disabled:cursor-not-allowed"
               >
                 {selectableTeamMembers.map((m) => (
                   <option key={m.id} value={m.id}>
@@ -425,18 +445,20 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
           >
             {t.plannedShiftModal.statusWorkShift}
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic('light');
-              setIsDayOff(true);
-            }}
-            className={`flex-1 py-2 text-xs font-bold rounded-lg transition ${
-              isDayOff ? 'bg-neutral-700 text-white shadow' : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            {t.plannedShiftModal.statusDayOff}
-          </button>
+          {(!existingPlannedShift || canDeleteExisting) && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setIsDayOff(true);
+              }}
+              className={`flex-1 py-2 text-xs font-bold rounded-lg transition ${
+                isDayOff ? 'bg-neutral-700 text-white shadow' : 'text-neutral-400 hover:text-white'
+              }`}
+            >
+              {t.plannedShiftModal.statusDayOff}
+            </button>
+          )}
         </div>
 
         {!isDayOff ? (
@@ -814,7 +836,7 @@ export const PlannedShiftModal: React.FC<PlannedShiftModalProps> = ({
             <span>{isSaving ? t.common.saving : t.plannedShiftModal.savePlanBtn}</span>
           </button>
 
-          {existingPlannedShift && onDelete && (
+          {existingPlannedShift && onDelete && canDeleteExisting && (
             <button
               type="button"
               onClick={async () => {

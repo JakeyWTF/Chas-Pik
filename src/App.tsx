@@ -675,9 +675,29 @@ export default function App() {
     ]);
   };
 
+  const isOwnPlannedShiftCheck = (ps: PlannedShift, user: User): boolean => {
+    if (ps.user_id && ps.user_id === user.id) return true;
+    const belongsToOtherMemberId =
+      Boolean(ps.user_id) && teamMembers.some((m) => m.id === ps.user_id && m.id !== user.id);
+    if (belongsToOtherMemberId) return false;
+    const uName = user.username?.trim().toLowerCase();
+    const displayName = user.name?.trim().toLowerCase();
+    const psUid = ps.user_id?.trim().toLowerCase();
+    const psName = ps.user_name?.trim().toLowerCase();
+    if (uName && (psUid === uName || psName === uName)) return true;
+    if (displayName && psName === displayName) return true;
+    return false;
+  };
+
   // Delete planned shift handler directly in Supabase
   const handleDeletePlannedShift = async (shiftId: string) => {
     if (!currentUser) return;
+    if (!isSuperadmin && !currentUser.is_superadmin) {
+      const targetShift = plannedShifts.find((s) => s.id === shiftId);
+      if (targetShift && !isOwnPlannedShiftCheck(targetShift, currentUser)) {
+        throw new Error(t.teamSchedule.cannotDeleteOthersShift);
+      }
+    }
     setPlannedShifts((prev) => prev.filter((s) => s.id !== shiftId));
     await deleteShiftInSupabase(shiftId);
     await Promise.all([
@@ -693,8 +713,16 @@ export default function App() {
   }) => {
     if (!currentUser?.workplace_code) return;
 
+    const allowedDeletions =
+      isSuperadmin || currentUser.is_superadmin
+        ? changes.deletions
+        : changes.deletions.filter((shiftId) => {
+            const targetShift = plannedShifts.find((ps) => ps.id === shiftId);
+            return Boolean(targetShift && isOwnPlannedShiftCheck(targetShift, currentUser));
+          });
+
     try {
-      for (const shiftId of changes.deletions) {
+      for (const shiftId of allowedDeletions) {
         await deleteShiftInSupabase(shiftId);
       }
 

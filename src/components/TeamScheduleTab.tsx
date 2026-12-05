@@ -137,13 +137,22 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
 
   // Helper to determine if a planned shift belongs to current user
   const isUserOwnShift = (shift: PlannedShift, user: User | null): boolean => {
-    if (!user) return false;
-    return (
-      shift.user_id === user.id ||
-      shift.user_id === user.username ||
-      Boolean(user.username && shift.user_name === user.username) ||
-      Boolean(user.name && shift.user_name === user.name)
-    );
+    if (!user || user.is_superadmin) return false;
+    if (shift.user_id && shift.user_id === user.id) return true;
+
+    const belongsToOtherMemberId =
+      Boolean(shift.user_id) &&
+      teamMembers.some((m) => m.id === shift.user_id && m.id !== user.id);
+    if (belongsToOtherMemberId) return false;
+
+    const uName = user.username?.trim().toLowerCase();
+    const displayName = user.name?.trim().toLowerCase();
+    const shiftUidLower = shift.user_id?.trim().toLowerCase();
+    const shiftNameLower = shift.user_name?.trim().toLowerCase();
+
+    if (uName && (shiftUidLower === uName || shiftNameLower === uName)) return true;
+    if (displayName && shiftNameLower === displayName) return true;
+    return false;
   };
 
   const handleRequestSwapWithFeedback = async (shiftId: string, shiftDate?: string) => {
@@ -448,13 +457,26 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
   };
 
   const handleMarkOrRemoveWeeklyShift = (shiftId: string) => {
+    const draftMatch = draftAdditions.find((d) => d.draftId === shiftId);
+    const dbMatch = plannedShifts.find((ps) => ps.id === shiftId);
+    const targetShift = draftMatch?.previewShift || dbMatch;
+
+    if (!isSuperadmin && (!targetShift || !isUserOwnShift(targetShift, currentUser))) {
+      triggerHaptic('error');
+      setSwapToastMessage(t.teamSchedule.cannotDeleteOthersShift);
+      setTimeout(() => setSwapToastMessage(null), 3500);
+      return;
+    }
+
     triggerHaptic('warning');
     if (shiftId.startsWith('draft-')) {
-      const targetDraft = draftAdditions.find((d) => d.draftId === shiftId);
       setDraftAdditions((prev) => prev.filter((d) => d.draftId !== shiftId));
-      if (targetDraft?.replacesShiftId) {
-        const origId = targetDraft.replacesShiftId;
-        setDraftDeletedIds((prev) => (prev.includes(origId) ? prev : [...prev, origId]));
+      if (draftMatch?.replacesShiftId) {
+        const origId = draftMatch.replacesShiftId;
+        const origShift = plannedShifts.find((ps) => ps.id === origId);
+        if (isSuperadmin || (origShift && isUserOwnShift(origShift, currentUser))) {
+          setDraftDeletedIds((prev) => (prev.includes(origId) ? prev : [...prev, origId]));
+        }
       }
       return;
     }
@@ -496,6 +518,21 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
       };
 
       if (data.is_day_off === 1) {
+        const matchingDb =
+          (selectedShiftForModal && !selectedShiftForModal.id.startsWith('draft-')
+            ? plannedShifts.find((ps) => ps.id === selectedShiftForModal.id)
+            : undefined) ||
+          plannedShifts.find((ps) => ps.date === data.date && matchesTargetMember(ps));
+
+        if (!isSuperadmin) {
+          if (selectedShiftForModal && !isUserOwnShift(selectedShiftForModal, currentUser)) {
+            throw new Error(t.teamSchedule.cannotDeleteOthersShift);
+          }
+          if (matchingDb && !isUserOwnShift(matchingDb, currentUser)) {
+            throw new Error(t.teamSchedule.cannotDeleteOthersShift);
+          }
+        }
+
         // Remove any unsaved draft for this shift/user+date and mark matching DB shift for deletion
         setDraftAdditions((prev) =>
           prev.filter(
@@ -504,11 +541,6 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
               !(d.previewShift.date === data.date && matchesTargetMember(d.previewShift))
           )
         );
-        const matchingDb =
-          (selectedShiftForModal && !selectedShiftForModal.id.startsWith('draft-')
-            ? plannedShifts.find((ps) => ps.id === selectedShiftForModal.id)
-            : undefined) ||
-          plannedShifts.find((ps) => ps.date === data.date && matchesTargetMember(ps));
         if (matchingDb) {
           setDraftDeletedIds((prev) => (prev.includes(matchingDb.id) ? prev : [...prev, matchingDb.id]));
         }
@@ -604,6 +636,13 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
   };
 
   const handleModalDeleteShift = async (shiftId: string) => {
+    const draftMatch = draftAdditions.find((d) => d.draftId === shiftId);
+    const dbMatch = plannedShifts.find((ps) => ps.id === shiftId);
+    const targetShift = draftMatch?.previewShift || dbMatch;
+    if (!isSuperadmin && (!targetShift || !isUserOwnShift(targetShift, currentUser))) {
+      throw new Error(t.teamSchedule.cannotDeleteOthersShift);
+    }
+
     if (scheduleMode === 'weekly') {
       handleMarkOrRemoveWeeklyShift(shiftId);
       return;
@@ -633,6 +672,9 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
         if (!entry.replacesShiftId) return;
         const origDb = plannedShifts.find((ps) => ps.id === entry.replacesShiftId);
         if (!origDb) return;
+        const canDeleteOrig = isSuperadmin || isUserOwnShift(origDb, currentUser);
+        if (!canDeleteOrig) return;
+
         const targetMem = teamMembers.find(
           (m) => m.id === entry.payload.target_user_id || m.username === entry.payload.target_user_id
         );
@@ -645,7 +687,11 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
         }
       });
 
-      const deletions = Array.from(deletionsSet);
+      const deletions = Array.from(deletionsSet).filter((delId) => {
+        if (isSuperadmin) return true;
+        const origShift = plannedShifts.find((ps) => ps.id === delId);
+        return Boolean(origShift && isUserOwnShift(origShift, currentUser));
+      });
       const additions = draftAdditions.map((d) => d.payload);
 
       if (onCommitWeeklyDraft) {
@@ -1381,34 +1427,38 @@ export const TeamScheduleTab: React.FC<TeamScheduleTabProps> = ({
                                   </span>
                                 </div>
 
-                                {isPendingDelete ? (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleUndoDeleteWeeklyShift(shift.id);
-                                    }}
-                                    className="px-2 py-1.5 rounded-lg bg-rose-100 dark:bg-rose-900/50 hover:bg-rose-200 dark:hover:bg-rose-900/80 text-rose-700 dark:text-rose-200 text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
-                                    title={t.teamSchedule.undoActionBtn}
-                                    aria-label={t.teamSchedule.undoActionBtn}
-                                  >
-                                    <Undo2 className="w-3.5 h-3.5" />
-                                    <span>{t.teamSchedule.undoActionBtn}</span>
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleMarkOrRemoveWeeklyShift(shift.id);
-                                    }}
-                                    className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 active:scale-95 transition cursor-pointer"
-                                    title={t.teamSchedule.removeCardTitle}
-                                    aria-label={t.teamSchedule.removeCardTitle}
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                )}
+                                {(() => {
+                                  const canDeleteShift = isSuperadmin || isOwn;
+                                  if (!canDeleteShift) return null;
+                                  return isPendingDelete ? (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleUndoDeleteWeeklyShift(shift.id);
+                                      }}
+                                      className="px-2 py-1.5 rounded-lg bg-rose-100 dark:bg-rose-900/50 hover:bg-rose-200 dark:hover:bg-rose-900/80 text-rose-700 dark:text-rose-200 text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                                      title={t.teamSchedule.undoActionBtn}
+                                      aria-label={t.teamSchedule.undoActionBtn}
+                                    >
+                                      <Undo2 className="w-3.5 h-3.5" />
+                                      <span>{t.teamSchedule.undoActionBtn}</span>
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleMarkOrRemoveWeeklyShift(shift.id);
+                                      }}
+                                      className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 active:scale-95 transition cursor-pointer"
+                                      title={t.teamSchedule.removeCardTitle}
+                                      aria-label={t.teamSchedule.removeCardTitle}
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  );
+                                })()}
                               </div>
                             </div>
 
